@@ -15,8 +15,15 @@ Tools), SDL3, wayland-client, and wayland-protocols.
     cmake --build GUI-Linux/build --target vamiga -j
     GUI-Linux/build/vamiga
 
-Run the tests with `cmake --build GUI-Linux/build --target guitest` followed by
-`ctest --test-dir GUI-Linux/build -R GuiTest`.
+The SVG plugin of Qt (package `qt6-svg`) is needed to show the icons.
+
+Run the tests with `cmake --build GUI-Linux/build --target guitest uitest` followed by
+`ctest --test-dir GUI-Linux/build -R 'GuiTest|UiTest'`. No window is opened.
+
+## Files
+
+Settings are stored in `~/.config/vAmiga/vamiga.ini`, recently used files in
+`recent.ini` next to it. ROMs and screenshots are in `~/.local/share/vAmiga`.
 
 ## Keys
 
@@ -29,7 +36,11 @@ Ctrl+Alt, which are used by the menus.
 | Ctrl+Alt+G / shake | Release the mouse                            |
 | Super (left, right) | Amiga keys (Right Ctrl and Menu also act as the right Amiga key) |
 | F11               | Help                                          |
-| Ctrl+Shift+F      | Full screen                                   |
+| Ctrl+Shift+F / ESC | Enter or leave full screen                   |
+| Ctrl+Shift+P      | Pause or continue                             |
+| Ctrl+Shift++ / -  | Take a snapshot, restore the latest one       |
+| Ctrl+Shift+3      | Take a screenshot                             |
+| Ctrl+Shift+,      | Settings                                      |
 
 While the mouse is grabbed, the desktop is asked to pass on its own shortcuts,
 so Super reaches the Amiga.

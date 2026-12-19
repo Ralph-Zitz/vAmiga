@@ -1,17 +1,26 @@
 // This file is part of vAmiga for Linux
 // Licensed under the GNU General Public License v3 or later
 
+#include <QImageReader>
+#include <QJsonArray>
 #include <QQuickWindow>
+#include <SDL3/SDL.h>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <linux/input-event-codes.h>
 #include "VAmiga.h"
 #include "AmigaScreen.h"
+#include "AudioOutput.h"
+#include "DiskExporter.h"
+#include "DisplayMode.h"
+#include "GamePads.h"
+#include "ImageFile.h"
 #include "KeyMap.h"
 #include "Machine.h"
 #include "MemoryModel.h"
 #include "PointerLock.h"
+#include "Preferences.h"
 
 using namespace vamiga;
 
@@ -34,6 +43,9 @@ private Q_SLOTS:
     {
         home = std::make_unique<QTemporaryDir>();
         qputenv("XDG_DATA_HOME", home->path().toUtf8());
+        qputenv("XDG_CONFIG_HOME", home->path().toUtf8());
+        qputenv("XDG_PICTURES_DIR", home->path().toUtf8());
+        Preferences::instance().load();
     }
 
     void keyMap()
@@ -67,6 +79,15 @@ private Q_SLOTS:
         QTRY_VERIFY(machine.running());
         QVERIFY(!machine.romTitle().isEmpty());
         QTRY_VERIFY(machine.fps() > 30);
+    }
+
+    void cpuFrequency()
+    {
+        Machine machine;
+        machine.installAros();
+        const auto mhz = [&] { return machine.activity(0, 60)["text"].toString().section(' ', 0, 0).toDouble(); };
+        QTest::qWait(4000);
+        QVERIFY2(std::abs(mhz() - 7.09) < 0.4, qPrintable(QString::number(mhz())));
     }
 
     void keyboardAndFocus()
@@ -167,6 +188,373 @@ private Q_SLOTS:
         first.toggleRun();
         QVERIFY(!first.running());
         QVERIFY(second.running());
+    }
+
+    void preferences()
+    {
+        auto &prefs = Preferences::instance();
+        QVERIFY(Preferences::file().startsWith(home->path()));
+        QVERIFY(prefs.flag("View.StatusBar"));
+        prefs.set("View.StatusBar", false);
+        prefs.set("Cap.ScreenshotWidth", 321);
+        prefs.addRecent("floppy", "/a.adf");
+        prefs.addRecent("floppy", "/b.adf");
+        prefs.addRecent("floppy", "/a.adf");
+
+        prefs.load();
+        QVERIFY(!prefs.flag("View.StatusBar"));
+        QCOMPARE(prefs.number("Cap.ScreenshotWidth"), 321);
+        QCOMPARE(prefs.recent("floppy"), QStringList({ "/a.adf", "/b.adf" }));
+
+        prefs.reset("View");
+        QVERIFY(prefs.flag("View.StatusBar"));
+        QCOMPARE(prefs.number("Cap.ScreenshotWidth"), 321);
+    }
+
+    void machineSettingsAreKept()
+    {
+        {   Machine machine;
+            machine.installAros();
+            machine.setOption("MON.ZOOM", qint64(Zoom::EXTREME));
+            machine.setOption("AUD.VOLL", 17);
+            machine.savePage("video");
+        }
+        Preferences::instance().load();
+        Machine machine;
+        QTRY_VERIFY(machine.running());
+        QCOMPARE(machine.option("MON.ZOOM"), qint64(Zoom::EXTREME));
+        QVERIFY(machine.option("AUD.VOLL") != 17);      // This page has not been saved
+
+        machine.setOption("MON.ZOOM", qint64(Zoom::NARROW));
+        machine.revertPage("video", machine.presets("video").first());
+        QVERIFY(machine.option("MON.ZOOM") != qint64(Zoom::NARROW));
+    }
+
+    void machinePresets()
+    {
+        Machine machine;
+        for (const auto &name : machine.presets("hardware").mid(1)) {
+            machine.applyPreset("model", name);
+            QCOMPARE(machine.summary()["modelPreset"].toString(), name);
+        }
+        for (const QString name : { "CRT", "TFT" }) {
+            machine.applyPreset("monitor", name);
+            QCOMPARE(machine.summary()["monitorPreset"].toString(), name);
+        }
+        for (const QString name : { "Gaming", "Productivity", "Default" }) {
+            machine.applyPreset("profile", name);
+            QCOMPARE(machine.summary()["profilePreset"].toString(), name);
+        }
+    }
+
+    void keysets()
+    {
+        Machine machine;
+        machine.installAros();
+        QQuickWindow window;
+        AmigaScreen screen(window.contentItem());
+        screen.setMachine(&machine);
+        const auto joydat = [&] { return machine.core()->controlPort2.getInfo().joydat; };
+        auto &keyboard = machine.core()->keyboard;
+
+        machine.setGameDevice2(1);
+        Preferences::instance().bindKey(Preferences::JOY_KEYS_1, 3, KEY_L, "L");
+        QCOMPARE(Preferences::instance().keyName(1, 3), QString("L"));
+
+        sendKey(&screen, QEvent::KeyPress, KEY_L);
+        QTRY_COMPARE(joydat() & 3, 3);                  // Right
+        QVERIFY(!keyboard.isPressed(0x28));
+        sendKey(&screen, QEvent::KeyRelease, KEY_L);
+        QTRY_COMPARE(joydat() & 3, 0);
+
+        // Without a joystick in the port, the key belongs to the keyboard
+        machine.setGameDevice2(-1);
+        sendKey(&screen, QEvent::KeyPress, KEY_L);
+        QTRY_VERIFY(keyboard.isPressed(0x28));
+        sendKey(&screen, QEvent::KeyRelease, KEY_L);
+    }
+
+    void gamepads()
+    {
+        auto &pads = GamePads::instance();
+        const auto connected = [&] {
+            int count = 0;
+            for (const auto &d : pads.devices()) count += d.toMap()["connected"].toBool();
+            return count;
+        };
+        pads.poll();
+        const int before = connected();
+        if (before == GamePads::slots) QSKIP("All slots are in use");
+
+        SDL_VirtualJoystickDesc desc;
+        SDL_INIT_INTERFACE(&desc);
+        desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+        desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+        desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+        desc.name = "Test Pad";
+        const auto id = SDL_AttachVirtualJoystick(&desc);
+        QVERIFY(id);
+        QTRY_VERIFY((pads.poll(), connected() == before + 1));
+
+        int slot = 0;
+        for (const auto &d : pads.devices()) {
+            if (d.toMap()["name"].toString() == "Test Pad") slot = d.toMap()["slot"].toInt();
+        }
+        QVERIFY(slot >= GamePads::firstSlot);
+
+        Machine machine;
+        machine.installAros();
+        machine.setGameDevice2(slot);
+        const auto joydat = [&] { return machine.core()->controlPort2.getInfo().joydat; };
+
+        auto *stick = SDL_OpenJoystick(id);
+        QVERIFY(stick);
+        SDL_SetJoystickVirtualAxis(stick, SDL_GAMEPAD_AXIS_LEFTX, 32767);
+        QTRY_COMPARE((pads.poll(), joydat() & 3), 3);
+        SDL_SetJoystickVirtualAxis(stick, SDL_GAMEPAD_AXIS_LEFTX, 0);
+        QTRY_COMPARE((pads.poll(), joydat() & 3), 0);
+
+        // The fire button pulls down a line of CIA A
+        const auto fire = [&] { pads.poll(); return (machine.core()->ciaA.getInfo().portA.port & 0x80) == 0; };
+        QVERIFY(!fire());
+        SDL_SetJoystickVirtualButton(stick, SDL_GAMEPAD_BUTTON_SOUTH, true);
+        QTRY_VERIFY(fire());
+        SDL_SetJoystickVirtualButton(stick, SDL_GAMEPAD_BUTTON_SOUTH, false);
+        QTRY_VERIFY(!fire());
+
+        SDL_CloseJoystick(stick);
+        SDL_DetachVirtualJoystick(id);
+        QTRY_VERIFY((pads.poll(), connected() == before));
+
+        // Devices without a stick are ignored
+        desc.type = SDL_JOYSTICK_TYPE_UNKNOWN;
+        desc.naxes = 1;
+        desc.nbuttons = 2;
+        const auto keyboard = SDL_AttachVirtualJoystick(&desc);
+        QTest::qWait(50);
+        pads.poll();
+        QCOMPARE(connected(), before);
+        SDL_DetachVirtualJoystick(keyboard);
+        pads.poll();
+    }
+
+    void driveSounds()
+    {
+        for (const QString name : { "insert", "eject", "drive_head", "hdr_click" }) {
+            QFile file(":/sounds/" + name + ".aiff");
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const auto data = file.readAll();
+            double rate = 0;
+            const auto samples = AudioOutput::readAiff({ data.begin(), data.end() }, rate);
+            QVERIFY(samples.size() > 500);
+            QVERIFY(rate >= 8000 && rate <= 96000);
+            const auto [low, high] = std::minmax_element(samples.begin(), samples.end());
+            QVERIFY(*low >= -1 && *high <= 1 && *high - *low > 0.01f);
+        }
+        double rate = 0;
+        QVERIFY(AudioOutput::readAiff({ 'F', 'O', 'R', 'M', 0, 0 }, rate).empty());
+    }
+
+    void imageFiles_data()
+    {
+        QTest::addColumn<int>("type");
+        for (int i = 0; i <= 4; i++) QTest::newRow(qPrintable(imageSuffix(ImageType(i)))) << i;
+    }
+
+    void imageFiles()
+    {
+        QFETCH(int, type);
+
+        // More than 256 colors, and an odd size
+        QImage image(331, 127, QImage::Format_RGBA8888);
+        for (int y = 0; y < image.height(); y++) {
+            for (int x = 0; x < image.width(); x++) image.setPixelColor(x, y, QColor(x * 255 / 330, y * 2, (x + y) & 0xFF));
+        }
+        const QString path = home->filePath("image." + imageSuffix(ImageType(type)));
+        QVERIFY(saveImage(image, path, ImageType(type)));
+        const QImage copy = QImageReader(path).read();
+        QCOMPARE(copy.size(), image.size());
+
+        int worst = 0;
+        for (int y = 0; y < image.height(); y++) {
+            for (int x = 0; x < image.width(); x++) {
+                const auto a = image.pixelColor(x, y), b = copy.pixelColor(x, y);
+                worst = std::max({ worst, std::abs(a.red() - b.red()), std::abs(a.green() - b.green()) });
+            }
+        }
+        const bool lossy = ImageType(type) == ImageType::GIF || ImageType(type) == ImageType::JPG;
+        QVERIFY2(worst <= (lossy ? 60 : 0), qPrintable(QString::number(worst)));
+    }
+
+    void gifWithFewColors()
+    {
+        // Long runs stress the code table of the compressor
+        QImage image(716, 566, QImage::Format_RGBA8888);
+        image.fill(QColor(0, 0x55, 0xAA));
+        for (int i = 0; i < 566; i++) image.setPixelColor(i, i, Qt::white);
+        const QString path = home->filePath("few.gif");
+        QVERIFY(saveImage(image, path, ImageType::GIF));
+        const QImage copy = QImageReader(path).read();
+        QCOMPARE(copy.convertToFormat(QImage::Format_RGB32), image.convertToFormat(QImage::Format_RGB32));
+    }
+
+    void displayModes()
+    {
+        const auto monitor = [](const QJsonArray &modes) {
+            return QJsonObject { { "name", "DP-1" }, { "width", 1920 }, { "height", 1200 }, { "refreshRate", 59.95 },
+                                 { "x", 0 }, { "y", 0 }, { "scale", 1.25 }, { "availableModes", modes } };
+        };
+        const auto good = monitor({ "1920x1200@59.95Hz", "1920x1080@60.00Hz", "1280x720@50.00Hz", "1920x1080@50.00Hz", "720x576@50.00Hz" });
+        const QString mode = DisplayMode::findMode(good);
+        QVERIFY2(mode.startsWith("1920x1080@50"), qPrintable(mode));
+        QVERIFY(DisplayMode::findMode(monitor({ "1920x1200@59.95Hz", "1920x1080@60.00Hz" })).isEmpty());
+
+        for (const bool lua : { true, false }) {
+            const QString command = DisplayMode::command(good, mode, lua).join(' ');
+            QVERIFY(command.contains("DP-1") && command.contains(mode) && command.contains("1.25"));
+        }
+    }
+
+    void snapshotsAndWorkspaces()
+    {
+        Machine machine;
+        machine.installAros();
+        QSignalSpy failures(&machine, &Machine::failed);
+        QTest::qWait(300);
+
+        QVERIFY(machine.takeSnapshot());
+        QTRY_COMPARE(machine.snapshots().size(), 1);
+        const auto frame = machine.core()->agnus.getInfo().frame;
+        QTest::qWait(300);
+        QTRY_VERIFY(machine.core()->agnus.getInfo().frame > frame + 5);
+        const auto later = machine.core()->agnus.getInfo().frame;
+        QVERIFY(machine.restoreSnapshot());
+        QVERIFY(machine.core()->agnus.getInfo().frame < later);
+
+        const QUrl file = QUrl::fromLocalFile(home->filePath("state.vasnap"));
+        machine.saveSnapshot(file);
+        QVERIFY(QFileInfo(file.toLocalFile()).size() > 1000);
+        machine.loadSnapshot(file);
+        QVERIFY(machine.powered());
+
+        // The number of snapshots is limited
+        for (int i = 0; i < 18; i++) machine.takeSnapshot();
+        QTRY_COMPARE(machine.snapshots().size(), 16);
+        machine.deleteSnapshot(0);
+        QCOMPARE(machine.snapshots().size(), 15);
+
+        // A workspace contains the configuration and the disks
+        QVERIFY(machine.newDisk(0, 1, 0, "Work"));
+        QTRY_VERIFY(machine.drives()[0].toMap()["hasDisk"].toBool());
+        machine.setOption("AUD.VOLL", 23);
+        const QUrl folder = QUrl::fromLocalFile(home->filePath("Test.vamiga"));
+        machine.saveWorkspace(folder);
+        QTRY_VERIFY(QFile::exists(folder.toLocalFile() + "/config.retrosh"));
+        QCOMPARE(failures.count(), 0);
+
+        Machine other;
+        QSignalSpy otherFailures(&other, &Machine::failed);
+        other.openWorkspace(folder);
+        QTRY_COMPARE(other.option("AUD.VOLL"), 23);
+        QTRY_VERIFY(other.drives()[0].toMap()["hasDisk"].toBool());
+        QTRY_VERIFY(other.hasRom());
+        QCOMPARE(otherFailures.count(), 0);
+    }
+
+    void newDisksAndExport()
+    {
+        QDir(home->path()).mkdir("files");
+        {   QFile file(home->filePath("files/hello.txt")); QVERIFY(file.open(QIODevice::WriteOnly)); file.write("Hello Amiga"); }
+        const auto files = QUrl::fromLocalFile(home->filePath("files"));
+
+        Machine machine;
+        machine.installAros();
+        QSignalSpy failures(&machine, &Machine::failed);
+        QVERIFY(machine.newDisk(0, 2, 2, "Export", files));
+        QTRY_VERIFY(machine.drives()[0].toMap()["hasDisk"].toBool());
+
+        DiskExporter exporter;
+        QVERIFY(exporter.open(&machine, 0, false));
+        QVERIFY(exporter.formats().contains("ADF") && exporter.formats().contains("Folder"));
+        QCOMPARE(exporter.fileName("ADF"), QString("Export.adf"));
+        const auto adf = QUrl::fromLocalFile(home->filePath("Export.adf"));
+        QCOMPARE(exporter.save("ADF", adf), QString());
+        QCOMPARE(QFileInfo(adf.toLocalFile()).size(), 901120);
+        QVERIFY(machine.unsavedFloppies(0).isEmpty());
+        QVERIFY(Preferences::instance().recent("export0").contains(adf.toLocalFile()));
+
+        QDir(home->path()).mkdir("out");
+        QCOMPARE(exporter.save("Folder", QUrl::fromLocalFile(home->filePath("out"))), QString());
+        QDirIterator it(home->filePath("out"), { "hello.txt" }, QDir::Files, QDirIterator::Subdirectories);
+        QVERIFY(it.hasNext());
+        QFile copy(it.next());
+        QVERIFY(copy.open(QIODevice::ReadOnly));
+        QCOMPARE(copy.readAll(), QByteArray("Hello Amiga"));
+
+        machine.setWriteProtected(0, true);
+        QTRY_VERIFY(machine.drives()[0].toMap()["writeProtected"].toBool());
+        QCOMPARE(failures.count(), 0);
+    }
+
+    void hardDrives()
+    {
+        Machine machine;
+        machine.installAros();
+        QSignalSpy failures(&machine, &Machine::failed);
+
+        QVERIFY(machine.newHardDrive(0, 512, 1, 32, 2, "System"));
+        if (failures.count()) qWarning() << failures.first();
+        QCOMPARE(failures.count(), 0);
+        QVERIFY(machine.hardDrives()[0].toMap()["connected"].toBool());
+        const auto geometry = machine.geometry(0);
+        QCOMPARE(geometry["bytes"].toLongLong(), 512 * 32 * 512);
+        QVERIFY(!geometry["choices"].toList().isEmpty());
+        QVERIFY(machine.changeGeometry(0, 256, 2, 32));
+        QCOMPARE(machine.geometry(0)["h"].toInt(), 2);
+
+        DiskExporter exporter;
+        QVERIFY(exporter.open(&machine, 0, true));
+        const auto hdf = QUrl::fromLocalFile(home->filePath("System.hdf"));
+        QCOMPARE(exporter.save("HDF", hdf), QString());
+        exporter.close();
+        QCOMPARE(QFileInfo(hdf.toLocalFile()).size(), 512 * 32 * 512);
+
+        machine.detachHardDrive(0);
+        QVERIFY(!machine.hardDrives()[0].toMap()["connected"].toBool());
+        machine.attachHardDrive(0, hdf);
+        QVERIFY(machine.hardDrives()[0].toMap()["connected"].toBool());
+        QVERIFY(Preferences::instance().recent("hd").contains(hdf.toLocalFile()));
+        QCOMPARE(failures.count(), 0);
+    }
+
+    void bundledRoms()
+    {
+        Machine machine;
+        QSignalSpy failures(&machine, &Machine::failed);
+        for (const QString name : { "aros-20260820", "aros-svn54705", "diagrom-20", "diagrom-13", "diagrom-121", "emutos-13",
+                                    "kickslopstart-00-02-72", "aros-svn55696", "aros-20250219" }) {
+            machine.powerOff();
+            machine.installBundledRom(name);
+            QVERIFY2(machine.romInfo(false)["installed"].toBool(), qPrintable(name));
+        }
+        QVERIFY(machine.romInfo(true)["installed"].toBool());
+        machine.powerOff();
+        machine.removeRom(true);
+        QVERIFY(!machine.romInfo(true)["installed"].toBool());
+        QCOMPARE(failures.count(), 0);
+    }
+
+    void factoryReset()
+    {
+        Machine machine;
+        machine.installAros();
+        Preferences::instance().set("View.StatusBar", false);
+        machine.setOption("AUD.VOLL", 11);
+        machine.savePage("audio");
+        machine.factoryReset();
+        QVERIFY(Preferences::instance().flag("View.StatusBar"));
+        QVERIFY(machine.option("AUD.VOLL") != 11);
+        QVERIFY(!machine.powered());
     }
 
     void waylandPointerLock()

@@ -3,10 +3,15 @@
 
 #pragma once
 
+#include <QElapsedTimer>
+#include <QImage>
 #include <QMutex>
 #include <QPointer>
 #include <QQuickRhiItem>
+#include <QTimer>
+#include <QUrl>
 #include <memory>
+#include <utility>
 #include "Machine.h"
 
 // Performance data, written by the render thread
@@ -17,6 +22,7 @@ struct DisplayStats {
     bool software = false;
     QList<float> intervals;     // Time between two rendered frames in ms
     QList<float> gpuTimes;      // Time the GPU spent on a frame in ms
+    qint64 frames = 0;          // Number of rendered frames
     qint64 uploaded = 0;        // Amiga frames handed over to the GPU
     qint64 repeated = 0;        // Host frames without a new Amiga frame
     qint64 skipped = 0;         // Amiga frames that were never shown
@@ -44,6 +50,19 @@ public:
     Q_INVOKABLE void grabMouse();
     Q_INVOKABLE void releaseMouse();
 
+    // Releases the mouse if the user has shaken it
+    Q_INVOKABLE void mouseShaken();
+
+    // Saves a screenshot as specified in the preferences
+    Q_INVOKABLE void takeScreenshot();
+
+    // Returns the number of frames per second since the last call
+    Q_INVOKABLE double measureFps();
+
+    // Interface for the renderer: the emulator texture is read back on request
+    bool takeTextureRequest() { return std::exchange(textureRequested, false); }
+    void textureReceived(const QImage &image);
+
     // Called by the renderer when the graphics device is known
     void setGpu(const QString &name, bool software);
 
@@ -57,6 +76,9 @@ Q_SIGNALS:
     void machineChanged();
     void gpuChanged();
     void mouseGrabbedChanged();
+    void exitFullscreenRequested();
+    void screenshotSaved(const QUrl &url);
+    void screenshotFailed(const QString &details);
 
 protected:
 
@@ -68,10 +90,18 @@ protected:
     void mouseReleaseEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void hoverMoveEvent(QHoverEvent *event) override;
+    void hoverEnterEvent(QHoverEvent *event) override;
 
 private:
 
     QPointer<Machine> m_machine;
     QString gpu;
     bool softwareRendering = false;
+    bool textureRequested = false;
+    QTimer idleTimer;                   // Hides the mouse cursor in full screen
+    QElapsedTimer fpsClock;
+    qint64 lastFrames = 0;
+
+    void saveScreenshot(const QImage &image);
+    void cursorMoved();
 };

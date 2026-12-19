@@ -7,9 +7,10 @@ ComboBox {
 
     required property var machine
     required property string option
+    property var ids: [-1]              // The components to configure
     property var choices: machine.choices(option)
 
-    function refresh() { currentIndex = indexOfValue(machine.option(option)) }
+    function refresh() { currentIndex = indexOfValue(machine.option(option, ids[0])) }
 
     model: choices
     textRole: "text"
@@ -17,7 +18,8 @@ ComboBox {
     implicitWidth: 200
 
     Component.onCompleted: refresh()
-    onActivated: { machine.setOption(option, currentValue); refresh() }
+    onModelChanged: refresh()
+    onActivated: { for (const id of ids) machine.setOption(option, currentValue, id); refresh() }
 
     Connections {
         target: combo.machine

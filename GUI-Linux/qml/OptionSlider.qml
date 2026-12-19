@@ -7,14 +7,15 @@ Slider {
 
     required property var machine
     required property string option
+    property var ids: [-1]
 
-    function refresh() { if (!pressed) value = machine.option(option) }
+    function refresh() { if (!pressed) value = machine.option(option, ids[0]) }
 
     stepSize: 1
     implicitWidth: 200
 
     Component.onCompleted: refresh()
-    onMoved: machine.setOption(option, Math.round(value))
+    onMoved: { for (const id of ids) machine.setOption(option, Math.round(value), id) }
 
     Connections {
         target: slider.machine

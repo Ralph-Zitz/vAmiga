@@ -7,33 +7,127 @@ import vAmiga
 ApplicationWindow {
     id: window
 
+    readonly property bool fullscreen: visibility === Window.FullScreen
+    readonly property bool showStatusBar: (prefs.revision, prefs.flag("View.StatusBar"))
+    readonly property bool showToolBar: (prefs.revision, prefs.flag("View.ToolBar"))
+    readonly property bool keepAspect: (prefs.revision, prefs.flag("General.FullscreenKeepAspectRatio"))
+    property bool closing: false
+
     width: 800
-    height: 600 + (menuBar ? menuBar.height : 0) + footer.height
+    height: 600 + menuBar.height + header.height + footer.height
     minimumWidth: 400
     minimumHeight: 340
-    title: machine.drives[0].name ? machine.drives[0].name + " – vAmiga" : "vAmiga"
-
-    readonly property bool fullscreen: visibility === Window.FullScreen
-
-    function toggleFullscreen() {
-        if (fullscreen) showNormal(); else showFullScreen();
-        display.forceActiveFocus();
+    title: {
+        const name = machine.workspace ? app.fileName(machine.workspace).replace(/\.vamiga$/i, "") : machine.drives[0].name;
+        return name ? name + " – vAmiga" : "vAmiga";
     }
-    function openPanels() {
-        settings.show();
+
+    //
+    // Functions used by the toolbar, the status bar, and the menus
+    //
+
+    function showSettings(page) { settings.open(page) }
+    function showInspector() { inspector.show() }
+    function openPanels(page) {
+        const dialogs = {
+            newdisk: () => newDisk(0), newdrive: () => hardDiskCreator.show(0), drive: () => configureHardDrive(0),
+            exportdisk: () => exportDisk(0, false), exportdrive: () => exportDisk(0, true), snapshots: browseSnapshots,
+            screenshots: () => screenshotViewer.show(), toolbar: customizeToolBar, about: () => about.open(),
+            question: () => ask("Drive df0 contains an unsaved disk.", "Proceed", () => {})
+        };
+        if (dialogs[page]) { dialogs[page](); return; }
+        settings.open(page);
         inspector.show();
     }
-    function chooseDisk(nr) {
-        diskDialog.drive = nr;
-        diskDialog.open();
+    function browseSnapshots() { display.releaseMouse(); snapshotViewer.show() }
+    function customizeToolBar() { toolBarEditor.open() }
+
+    function toggleFullscreen() {
+        if (fullscreen) {
+            showNormal();
+            app.leavePalMode();
+        } else {
+            if (prefs.flag("General.Fullscreen50Hz") && machine.option("AMIGA.VIDEO_FORMAT") === 0) app.enterPalMode(window);
+            showFullScreen();
+        }
+        display.forceActiveFocus();
+    }
+    // Resizes the window such that all pixels have the same size
+    function adjustSize() {
+        if (fullscreen) return;
+        if (visibility === Window.Maximized) showNormal();
+        const h = Math.round(machine.textureRect.height * 313) * 2;
+        height = h + menuBar.height + header.height + footer.height;
+        width = Math.round(h * 4 / 3);
     }
 
-    onClosing: {
+    // Asks a question and continues if the user agrees. An empty question counts as agreement
+    function ask(question, button, proceed, details) {
+        if (!question) { proceed(); return; }
         display.releaseMouse();
+        confirmation.title = question;
+        confirmation.details = details ?? "Your changes will be lost if you proceed.";
+        confirmation.button = button;
+        confirmation.proceed = proceed;
+        confirmation.open();
+    }
+    function askToPowerOff(proceed) {
+        ask(machine.powered ? "The emulator must be powered off to perform this operation." : "", "Proceed", proceed);
+    }
+    function insertDisk(nr, url) { ask(machine.unsavedFloppies(nr), "Proceed", () => machine.insertDisk(nr, url)) }
+    function ejectDisk(nr) { ask(machine.unsavedFloppies(nr), "Eject", () => machine.ejectDisk(nr)) }
+    function chooseDisk(nr) { diskDialog.drive = nr; diskDialog.open() }
+    function newDisk(nr) { ask(machine.unsavedFloppies(nr), "Proceed", () => floppyCreator.show(nr)) }
+    function exportDisk(nr, hard) { exportDialog.show(nr, hard) }
+    function attachHardDrive(nr, url) {
+        ask(machine.unsavedHardDrives(nr), "Proceed", () => askToPowerOff(() => machine.attachHardDrive(nr, url)));
+    }
+    function chooseHardDrive(nr) { hardDriveDialog.drive = nr; hardDriveDialog.open() }
+    function newHardDrive(nr) {
+        ask(machine.unsavedHardDrives(nr), "Proceed", () => askToPowerOff(() => hardDiskCreator.show(nr)));
+    }
+    function detachHardDrive(nr) {
+        ask(machine.unsavedHardDrives(nr), "Detach", () => askToPowerOff(() => machine.detachHardDrive(nr)));
+    }
+    function configureHardDrive(nr) { hardDiskConfigurator.show(nr) }
+    function keepInFile(nr) { storageDialog.drive = nr; storageDialog.open() }
+
+    function openFile(url) {
+        const kind = app.fileKind(url);
+        if (kind === "floppy") insertDisk(0, url);
+        else if (kind === "hd") attachHardDrive(0, url);
+        else if (kind === "workspace") openWorkspace(url);
+        else machine.openFile(url);
+    }
+    function openWorkspace(url) {
+        ask(machine.unsavedFloppies() || machine.unsavedHardDrives(), "Proceed", () => machine.openWorkspace(url));
+    }
+    function saveWorkspace() {
+        if (machine.workspace) machine.saveWorkspace(app.fileUrl(machine.workspace)); else workspaceSaveDialog.open();
+    }
+
+    onClosing: (close) => {
+        const unsaved = prefs.flag("General.CloseWithoutAsking") ? ""
+            : [machine.unsavedFloppies(), machine.unsavedHardDrives()].filter(t => t).join(" ");
+        if (unsaved && !closing) {
+            close.accepted = false;
+            ask(unsaved, "Close", () => { window.closing = true; window.close() });
+            return;
+        }
+        display.releaseMouse();
+        app.leavePalMode();
         settings.close();
         inspector.close();
         app.closeWindow(window);
     }
+    onActiveChanged: machine.setActive(active || settings.active || inspector.active)
+    onVisibilityChanged: if (!fullscreen) app.leavePalMode()
+
+    Component.onCompleted: display.forceActiveFocus()
+
+    //
+    // The machine
+    //
 
     Machine {
         id: machine
@@ -43,93 +137,200 @@ ApplicationWindow {
             errorText.text = details;
             errorDialog.open();
         }
+        onFlash: flash.restart()
+        onShaken: display.mouseShaken()
+        onQuitRequested: { window.closing = true; window.close() }
     }
 
-    SettingsWindow { id: settings; machine: machine }
+    SettingsWindow { id: settings; machine: machine; mainWindow: window }
     InspectorWindow { id: inspector; machine: machine }
 
     menuBar: MenuBar {
+        id: menus
         visible: !window.fullscreen
+        height: visible ? implicitHeight : 0
 
+        Menu {
+            title: "vAmiga"
+            Action { text: "About vAmiga"; onTriggered: about.open() }
+            MenuSeparator {}
+            Action { text: "Settings…"; shortcut: "Ctrl+Shift+,"; onTriggered: settings.open() }
+            MenuSeparator {}
+            Action { text: "Inspector…"; shortcut: "Ctrl+Shift+I"; onTriggered: inspector.show() }
+            Action { text: "Dashboard…"; enabled: false }
+            Action { text: "Console…"; enabled: false }
+            MenuSeparator {}
+            Action { text: "Graphics: " + (display.gpu || "unknown"); enabled: false }
+            MenuSeparator {}
+            Action { text: "Quit"; shortcut: "Ctrl+Shift+Q"; onTriggered: app.quitAll() }
+        }
         Menu {
             title: "Machine"
             Action { text: "New"; shortcut: "Ctrl+Shift+N"; onTriggered: app.newWindow() }
-            Action { text: "Close"; shortcut: "Ctrl+Shift+Q"; onTriggered: window.close() }
-            MenuSeparator {}
-            Action { text: "Load Kickstart ROM…"; onTriggered: { romDialog.extension = false; romDialog.open() } }
-            Action { text: "Load Extension ROM…"; onTriggered: { romDialog.extension = true; romDialog.open() } }
-            Action { text: "Install AROS ROM"; onTriggered: machine.installAros() }
-            MenuSeparator {}
-            Action {
-                text: machine.running ? "Pause" : "Continue"
-                shortcut: "Ctrl+Shift+P"
-                enabled: machine.powered
-                onTriggered: machine.toggleRun()
-            }
-            Action {
-                text: "Reset"
-                shortcut: "Ctrl+Shift+R"
-                enabled: machine.powered
-                onTriggered: machine.reset()
-            }
-            Action {
-                text: machine.powered ? "Power Off" : "Power On"
-                enabled: machine.hasRom
-                onTriggered: machine.togglePower()
-            }
-            MenuSeparator {}
-            Action { text: "Toggle Warp Mode"; shortcut: "Ctrl+Shift+W"; onTriggered: machine.toggleWarp() }
-        }
-        Menu {
-            id: driveMenu
-            title: "Drives"
-            Instantiator {
-                model: 4
-                delegate: Menu {
-                    required property int index
-                    readonly property var drive: machine.drives[index]
-                    title: "Df" + index
-                    enabled: drive.connected
-                    Action { text: "Insert…"; onTriggered: window.chooseDisk(index) }
-                    Action { text: "Eject"; enabled: drive.hasDisk; onTriggered: machine.ejectDisk(index) }
+            Action { text: "Open…"; shortcut: "Ctrl+Shift+O"; onTriggered: workspaceOpenDialog.open() }
+            Menu {
+                id: recentWorkspaces
+                title: "Open Recent"
+                property int revision: 0
+                readonly property var files: (revision, prefs.recent("workspace"))
+                enabled: files.length > 0
+                Connections { target: prefs; function onRecentChanged() { recentWorkspaces.revision++ } }
+                Instantiator {
+                    model: recentWorkspaces.files
+                    delegate: MenuItem {
+                        required property string modelData
+                        text: app.fileName(modelData).replace(/&/g, "&&")
+                        onTriggered: window.openWorkspace(app.fileUrl(modelData))
+                    }
+                    onObjectAdded: (index, item) => recentWorkspaces.insertItem(index, item)
+                    onObjectRemoved: (index, item) => recentWorkspaces.removeItem(item)
                 }
-                onObjectAdded: (index, menu) => driveMenu.insertMenu(index, menu)
-                onObjectRemoved: (index, menu) => driveMenu.removeMenu(menu)
+                MenuSeparator {}
+                MenuItem { text: "Clear Menu"; onTriggered: prefs.clearRecent("workspace") }
+            }
+            MenuSeparator {}
+            Action { text: "Close"; shortcut: "Ctrl+Shift+W"; onTriggered: window.close() }
+            Action { text: "Save"; shortcut: "Ctrl+Shift+S"; enabled: machine.hasRom; onTriggered: window.saveWorkspace() }
+            Action { text: "Save As…"; shortcut: "Ctrl+Alt+S"; enabled: machine.hasRom; onTriggered: workspaceSaveDialog.open() }
+            Action {
+                text: "Revert"; enabled: !!machine.workspace
+                onTriggered: window.ask("Do you want to go back to the saved version of the workspace?", "Revert",
+                                        () => machine.openWorkspace(app.fileUrl(machine.workspace)))
+            }
+            MenuSeparator {}
+            Action { text: "Load Snapshot…"; onTriggered: snapshotOpenDialog.open() }
+            Action { text: "Save Snapshot…"; enabled: machine.powered; onTriggered: snapshotSaveDialog.open() }
+            Action { text: "Take Snapshot"; shortcut: "Ctrl+Shift++"; enabled: machine.powered; onTriggered: machine.takeSnapshot() }
+            Action {
+                text: "Restore Latest Snapshot"; shortcut: "Ctrl+Shift+-"; enabled: machine.snapshots.length > 0
+                onTriggered: machine.restoreSnapshot()
+            }
+            Action { text: "Browse Snapshots…"; onTriggered: window.browseSnapshots() }
+            MenuSeparator {}
+            Action { text: "Import Script…"; onTriggered: scriptDialog.open() }
+            MenuSeparator {}
+            Action { text: "Take Screenshot"; shortcut: "Ctrl+Shift+3"; onTriggered: display.takeScreenshot() }
+            Action { text: "Browse Screenshots…"; onTriggered: { display.releaseMouse(); screenshotViewer.show() } }
+            MenuSeparator {}
+            Action {
+                text: "Restore Factory Settings"
+                onTriggered: window.ask("Do you want to restore the factory settings?", "Restore", () => machine.factoryReset(),
+                                        "All saved settings are deleted, and the emulator is powered off.")
             }
         }
         Menu {
-            title: "View"
-            Action { text: "Enter Full Screen"; shortcut: "Ctrl+Shift+F"; onTriggered: window.toggleFullscreen() }
+            title: "Edit"
             Action {
-                text: display.mouseGrabbed ? "Release Mouse" : "Grab Mouse"
-                shortcut: "Ctrl+Alt+G"
+                text: display.mouseGrabbed ? "Release Mouse" : "Grab Mouse"; shortcut: "Ctrl+Alt+G"
                 onTriggered: display.mouseGrabbed ? display.releaseMouse() : display.grabMouse()
             }
             MenuSeparator {}
-            Action { text: "Settings…"; shortcut: "Ctrl+Shift+S"; onTriggered: settings.show() }
-            Action { text: "Inspector…"; shortcut: "Ctrl+Shift+I"; onTriggered: inspector.show() }
+            Action {
+                text: machine.running ? "Pause" : "Continue"; shortcut: "Ctrl+Shift+P"; enabled: machine.powered
+                onTriggered: machine.toggleRun()
+            }
+            Action { text: "Reset"; shortcut: "Ctrl+Shift+R"; enabled: machine.powered; onTriggered: machine.reset() }
+            Action {
+                text: machine.powered ? "Power Off" : "Power On"; enabled: machine.hasRom
+                onTriggered: machine.togglePower()
+            }
             MenuSeparator {}
-            Action { text: "Graphics: " + (display.gpu || "unknown"); enabled: false }
+            Action { text: "Step Over"; shortcut: "Ctrl+Shift+F10"; enabled: machine.powered && !machine.running; onTriggered: machine.stepOver() }
+            Action { text: "Step Into"; shortcut: "Ctrl+Shift+F11"; enabled: machine.powered && !machine.running; onTriggered: machine.stepInto() }
+            Action { text: "Finish Line"; enabled: machine.powered && !machine.running; onTriggered: machine.finishLine() }
+            Action { text: "Finish Frame"; enabled: machine.powered && !machine.running; onTriggered: machine.finishFrame() }
+            MenuSeparator {}
+            Action { text: "Toggle Warp Mode"; shortcut: "Ctrl+Alt+W"; onTriggered: machine.toggleWarp() }
         }
+        Menu {
+            title: "View"
+            Action {
+                text: window.showToolBar ? "Hide Toolbar" : "Show Toolbar"; shortcut: "Ctrl+Alt+T"
+                onTriggered: prefs.set("View.ToolBar", !window.showToolBar)
+            }
+            Action { text: "Customize Toolbar…"; onTriggered: toolBarEditor.open() }
+            Action {
+                text: window.showStatusBar ? "Hide Status Bar" : "Show Status Bar"; shortcut: "Ctrl+Alt+B"
+                onTriggered: prefs.set("View.StatusBar", !window.showStatusBar)
+            }
+            MenuSeparator {}
+            Action { text: "Adjust Window Size"; onTriggered: window.adjustSize() }
+            Action {
+                text: window.fullscreen ? "Exit Full Screen" : "Enter Full Screen"; shortcut: "Ctrl+Shift+F"
+                onTriggered: window.toggleFullscreen()
+            }
+        }
+        Menu {
+            title: "Keyboard"
+            Action { text: "Show…"; enabled: false }
+            MenuSeparator {}
+            Action {
+                text: "Control Warp Mode with Caps Lock Key"; checkable: true
+                checked: (prefs.revision, prefs.flag("Controls.CapsLockWarp"))
+                onTriggered: prefs.set("Controls.CapsLockWarp", !prefs.flag("Controls.CapsLockWarp"))
+            }
+            MenuSeparator {}
+            Action { text: "Reset Keyboard Handler"; onTriggered: machine.resetKeyboard() }
+        }
+        Menu {
+            title: "Help"
+            Action { text: "vAmiga Help"; onTriggered: app.show("https://vamiga.dirkwhoffmann.de") }
+        }
+    }
+    DriveMenus { window: window; machine: machine; bar: menus; first: 5 }
+
+    header: MainToolBar {
+        visible: window.showToolBar && !window.fullscreen
+        height: visible ? implicitHeight : 0
+        machine: machine
+        window: window
     }
 
     background: Rectangle { color: "black" }
 
+    //
+    // The picture
+    //
+
     AmigaScreen {
         id: display
+        readonly property bool stretch: window.fullscreen && !window.keepAspect
         machine: machine
         focus: true
         anchors.centerIn: parent
-        width: Math.min(parent.width, parent.height * 4 / 3)
-        height: width * 3 / 4
+        width: stretch ? parent.width : Math.min(parent.width, parent.height * 4 / 3)
+        height: stretch ? parent.height : width * 3 / 4
         visible: machine.hasRom
+        onExitFullscreenRequested: window.toggleFullscreen()
+        onScreenshotSaved: (url) => { flash.restart(); notice.show("Screenshot saved as " + app.fileName(app.filePath(url))) }
+        onScreenshotFailed: (details) => { errorDialog.title = "The screenshot could not be taken"; errorText.text = details; errorDialog.open() }
     }
-
+    Rectangle {
+        anchors.fill: display
+        color: "white"
+        opacity: 0
+        NumberAnimation on opacity { id: flash; running: false; from: 0.8; to: 0; duration: 350 }
+    }
+    Rectangle {
+        id: notice
+        function show(text) { noticeText.text = text; noticeAnimation.restart() }
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 20
+        width: noticeText.width + 24; height: noticeText.height + 12; radius: height / 2
+        color: "#c0202020"
+        opacity: 0
+        Label { id: noticeText; anchors.centerIn: parent; color: "white" }
+        SequentialAnimation {
+            id: noticeAnimation
+            PropertyAction { target: notice; property: "opacity"; value: 1 }
+            PauseAnimation { duration: 1800 }
+            NumberAnimation { target: notice; property: "opacity"; to: 0; duration: 400 }
+        }
+    }
     DropArea {
         anchors.fill: parent
-        onDropped: (drop) => {
-            if (drop.hasUrls) machine.openFile(drop.urls[0]);
-        }
+        onDropped: (drop) => { if (drop.hasUrls) window.openFile(drop.urls[0]) }
     }
 
     ColumnLayout {
@@ -150,75 +351,149 @@ ApplicationWindow {
         }
         RowLayout {
             Layout.alignment: Qt.AlignHCenter
-            Button { text: "Load ROM…"; onClicked: { romDialog.extension = false; romDialog.open() } }
+            Button { text: "Load ROM…"; onClicked: romDialog.open() }
             Button { text: "Use AROS"; onClicked: machine.installAros() }
+            Button { text: "Settings…"; onClicked: settings.open("roms") }
         }
     }
 
-    footer: ToolBar {
-        visible: !window.fullscreen
+    footer: StatusBar {
+        visible: window.showStatusBar && !window.fullscreen
         height: visible ? implicitHeight : 0
-
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: 8
-            anchors.rightMargin: 8
-            spacing: 12
-
-            Rectangle {
-                implicitWidth: 18; implicitHeight: 6; radius: 2
-                color: Qt.rgba(0.25 + 0.75 * machine.powerLed, 0.1, 0.1, 1)
-                border.color: "#40000000"
-            }
-            Repeater {
-                model: machine.drives
-                delegate: DriveStatus { visible: modelData.connected }
-            }
-            Item { Layout.fillWidth: true }
-            Label {
-                visible: display.mouseGrabbed
-                text: "Ctrl+Alt+G or shake to release the mouse"
-                elide: Text.ElideRight
-                Layout.maximumWidth: 280
-            }
-            Label {
-                visible: display.softwareRendering
-                text: "⚠ Software rendering"
-                color: "#ff8040"
-                font.bold: true
-                HoverHandler { id: warning }
-                ToolTip.visible: warning.hovered
-                ToolTip.text: "No graphics card is used: " + display.gpu + ". Check your graphics driver."
-            }
-            Label { visible: !machine.hasAudio; text: "No audio" }
-            Label { visible: machine.warping; text: "Warp" }
-            Label {
-                text: machine.running ? machine.fps.toFixed(0) + " fps" : machine.powered ? "Paused" : "Off"
-            }
+        machine: machine
+        display: display
+        onDriveClicked: (nr) => window.chooseDisk(nr)
+        onServerClicked: settings.open("server")
+        onTrackClicked: {
+            errorDialog.title = machine.infoText || "Track mode";
+            errorText.text = machine.stateDescription();
+            errorDialog.open();
         }
     }
+
+    //
+    // Dialogs
+    //
+
+    FloppyCreator { id: floppyCreator; machine: machine; onClosed: display.forceActiveFocus() }
+    HardDiskCreator { id: hardDiskCreator; machine: machine; onClosed: display.forceActiveFocus() }
+    HardDiskConfigurator { id: hardDiskConfigurator; machine: machine; onClosed: display.forceActiveFocus() }
+    ExportDialog { id: exportDialog; machine: machine }
+    SnapshotViewer { id: snapshotViewer; machine: machine }
+    ScreenshotViewer { id: screenshotViewer; onClosed: display.forceActiveFocus() }
+    ToolBarEditor { id: toolBarEditor; onClosed: display.forceActiveFocus() }
 
     FileDialog {
         id: diskDialog
         property int drive: 0
         title: "Insert a disk into Df" + drive
-        nameFilters: ["Floppy disks (*.adf *.adz *.dms *.exe *.img *.st)", "All files (*)"]
-        onAccepted: machine.insertDisk(drive, selectedFile)
+        nameFilters: ["Floppy disks (*.adf *.adz *.dms *.exe *.img *.ima *.st *.gz *.zip)", "All files (*)"]
+        onAccepted: window.insertDisk(drive, selectedFile)
+    }
+    FileDialog {
+        id: hardDriveDialog
+        property int drive: 0
+        title: "Attach a hard drive to Hd" + drive
+        nameFilters: ["Hard drives (*.hdf *.hdz *.zip *.gz)", "All files (*)"]
+        onAccepted: window.attachHardDrive(drive, selectedFile)
+    }
+    FileDialog {
+        id: storageDialog
+        property int drive: 0
+        title: "Save the hard drive as"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "hdf"
+        nameFilters: ["Hard drives (*.hdf)"]
+        onAccepted: machine.keepInFile(drive, selectedFile)
     }
     FileDialog {
         id: romDialog
-        property bool extension: false
-        title: extension ? "Load an extension ROM" : "Load a Kickstart ROM"
+        title: "Load a Kickstart ROM"
         nameFilters: ["ROMs (*.rom *.bin)", "All files (*)"]
-        onAccepted: machine.loadRom(selectedFile, extension)
+        onAccepted: machine.loadRom(selectedFile)
+    }
+    FolderDialog { id: workspaceOpenDialog; title: "Open a workspace (*.vamiga folder)"; onAccepted: window.openWorkspace(selectedFolder) }
+    FileDialog {
+        id: workspaceSaveDialog
+        title: "Save the workspace"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "vamiga"
+        nameFilters: ["Workspaces (*.vamiga)"]
+        onAccepted: machine.saveWorkspace(selectedFile)
+    }
+    FileDialog {
+        id: snapshotOpenDialog
+        title: "Load a snapshot"
+        nameFilters: ["Snapshots (*.vasnap)", "All files (*)"]
+        onAccepted: machine.loadSnapshot(selectedFile)
+    }
+    FileDialog {
+        id: snapshotSaveDialog
+        title: "Save a snapshot"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "vasnap"
+        nameFilters: ["Snapshots (*.vasnap)"]
+        onAccepted: machine.saveSnapshot(selectedFile)
+    }
+    FileDialog {
+        id: scriptDialog
+        title: "Import a script"
+        nameFilters: ["RetroShell scripts (*.retrosh)", "All files (*)"]
+        onAccepted: machine.runScript(selectedFile)
+    }
+    Dialog {
+        id: confirmation
+        property string details
+        property string button
+        property var proceed
+        anchors.centerIn: parent
+        width: Math.min(window.width - 40, 460)
+        modal: true
+        onClosed: display.forceActiveFocus()
+        ColumnLayout {
+            width: parent.width
+            spacing: 16
+            Label { text: confirmation.details; Layout.fillWidth: true; wrapMode: Text.Wrap }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button { text: "Cancel"; onClicked: confirmation.close() }
+                Button {
+                    text: confirmation.button
+                    highlighted: true
+                    // The next step may open this dialog again
+                    onClicked: { const next = confirmation.proceed; confirmation.close(); Qt.callLater(next) }
+                }
+            }
+        }
     }
     Dialog {
         id: errorDialog
         anchors.centerIn: parent
-        width: Math.min(window.width - 40, 440)
+        width: Math.min(window.width - 40, 520)
+        height: Math.min(implicitHeight, window.height - 40)
         modal: true
         standardButtons: Dialog.Ok
         onClosed: display.forceActiveFocus()
-        Label { id: errorText; width: parent.width; wrapMode: Text.Wrap }
+        ScrollView {
+            anchors.fill: parent
+            contentWidth: availableWidth
+            Label { id: errorText; width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText }
+        }
+    }
+    Dialog {
+        id: about
+        title: "About vAmiga"
+        anchors.centerIn: parent
+        width: Math.min(window.width - 40, 460)
+        modal: true
+        standardButtons: Dialog.Ok
+        onClosed: display.forceActiveFocus()
+        Label {
+            width: parent.width
+            wrapMode: Text.Wrap
+            text: "vAmiga " + app.version() + " for Linux\n\n"
+                + "The emulator was written by Dirk W. Hoffmann. This edition replaces the macOS interface and uses the same emulator core.\n\n"
+                + "Licensed under the GNU General Public License v3 or later. The emulator core is published under the Mozilla Public License v2."
+        }
     }
 }

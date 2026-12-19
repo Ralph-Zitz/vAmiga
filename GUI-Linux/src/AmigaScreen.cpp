@@ -2,13 +2,17 @@
 // Licensed under the GNU General Public License v3 or later
 
 #include "AmigaScreen.h"
+#include <QGuiApplication>
+#include <QPointer>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QQuickItemGrabResult>
 #include <QQuickWindow>
 #include <rhi/qrhi.h>
 #include "VAmiga.h"
-#include "KeyMap.h"
+#include "ImageFile.h"
 #include "PointerLock.h"
+#include "Preferences.h"
 #include <algorithm>
 #include <numeric>
 
@@ -51,6 +55,11 @@ class DisplayRenderer : public QQuickRhiItemRenderer {
     bool lof = true, prevlof = true;
     QElapsedTimer clock;
 
+    // Screenshots
+    bool textureRequested = false;
+    QRhiReadbackResult readback;
+    QPointer<AmigaScreen> receiver;         // Only to be used on the GUI thread
+
 public:
 
     explicit DisplayRenderer(std::shared_ptr<DisplayStats> s) : stats(std::move(s)) { }
@@ -85,7 +94,8 @@ private:
             field.reset(rhi->newTexture(QRhiTexture::RGBA8, QSize(width, height)));
             field->create();
         }
-        merged.reset(rhi->newTexture(QRhiTexture::RGBA8, QSize(width, 4 * height), 1, QRhiTexture::UsedWithLoadStore));
+        merged.reset(rhi->newTexture(QRhiTexture::RGBA8, QSize(width, 4 * height), 1,
+                                     QRhiTexture::UsedWithLoadStore | QRhiTexture::UsedAsTransferSource));
         merged->create();
         lastFrame = -1;
 
@@ -147,6 +157,8 @@ private:
                                            software = stats->software] {
             screen->setGpu(name, software);
         }, Qt::QueuedConnection);
+        if (screen->takeTextureRequest()) textureRequested = true;
+        receiver = screen;
         emu = machine ? machine->core() : nullptr;
         textureRect = machine ? machine->property("textureRect").toRectF() : QRectF();
     }
@@ -192,7 +204,27 @@ private:
         cb->setComputePipeline(mergePipeline.get());
         cb->setShaderResources();
         cb->dispatch((width + localSize - 1) / localSize, (4 * height + localSize - 1) / localSize, 1);
-        cb->endComputePass();
+        if (std::exchange(textureRequested, false)) {
+
+            /* The result arrives some frames later. Don't wait for the next call
+             * of synchronize() to deliver it, because this may take forever.
+             */
+            readback.completed = [this] {
+                const auto size = readback.pixelSize;
+                const QImage image = QImage(reinterpret_cast<const uchar *>(readback.data.constData()),
+                                            size.width(), size.height(), QImage::Format_RGBX8888).copy();
+                readback.data.clear();
+                QMetaObject::invokeMethod(qApp, [screen = receiver, image] {
+                    if (screen) screen->textureReceived(image);
+                }, Qt::QueuedConnection);
+            };
+            auto *batch = rhi->nextResourceUpdateBatch();
+            batch->readBackTexture(QRhiReadbackDescription(merged.get()), &readback);
+            cb->endComputePass(batch);
+
+        } else {
+            cb->endComputePass();
+        }
 
         const QSize size = renderTarget()->pixelSize();
         cb->beginPass(renderTarget(), Qt::black, { 1.0f, 0 });
@@ -211,6 +243,7 @@ private:
     void measure(QRhiCommandBuffer *cb, bool fresh, vamiga::isize gap)
     {
         QMutexLocker guard(&stats->mutex);
+        stats->frames++;
 
         if (clock.isValid() && stats->intervals.size() < 100000) {
             stats->intervals.append(float(clock.nsecsElapsed()) / 1e6f);
@@ -235,11 +268,17 @@ AmigaScreen::AmigaScreen(QQuickItem *parent) : QQuickRhiItem(parent)
         if (!m_machine || !mouseGrabbed() || width() <= 0 || height() <= 0) return;
 
         // Make the speed independent of the window size
-        if (m_machine->moveMouse(dx * 800.0 / width(), dy * 600.0 / height())) releaseMouse();
+        if (m_machine->moveMouse(dx * 800.0 / width(), dy * 600.0 / height())) mouseShaken();
     });
     connect(&lock, &PointerLock::unlocked, this, [this] {
         unsetCursor();
         Q_EMIT mouseGrabbedChanged();
+    });
+
+    idleTimer.setSingleShot(true);
+    idleTimer.setInterval(2000);
+    connect(&idleTimer, &QTimer::timeout, this, [this] {
+        if (window() && window()->visibility() == QWindow::FullScreen) setCursor(Qt::BlankCursor);
     });
 }
 
@@ -307,7 +346,7 @@ AmigaScreen::mouseGrabbed() const
 void
 AmigaScreen::grabMouse()
 {
-    if (mouseGrabbed() || !PointerLock::instance().lock(window())) return;
+    if (mouseGrabbed() || !window() || !PointerLock::instance().lock(window())) return;
     forceActiveFocus();
     setCursor(Qt::BlankCursor);
     Q_EMIT mouseGrabbedChanged();
@@ -317,6 +356,78 @@ void
 AmigaScreen::releaseMouse()
 {
     if (mouseGrabbed()) PointerLock::instance().unlock();
+}
+
+void
+AmigaScreen::mouseShaken()
+{
+    if (Preferences::instance().flag("General.ReleaseMouseByShaking")) releaseMouse();
+}
+
+//
+// Screenshots
+//
+
+void
+AmigaScreen::takeScreenshot()
+{
+    if (Preferences::instance().number("Cap.ScreenshotSource") != 2) {
+        textureRequested = true;
+        update();
+        return;
+    }
+
+    // Take a picture of what is shown in the window
+    const auto result = grabToImage();
+    if (!result) { Q_EMIT screenshotFailed(tr("The window is not visible.")); return; }
+    connect(result.get(), &QQuickItemGrabResult::ready, this, [this, result] { saveScreenshot(result->image()); });
+}
+
+void
+AmigaScreen::textureReceived(const QImage &image)
+{
+    const auto &prefs = Preferences::instance();
+    const int cutout = prefs.number("Cap.ScreenshotCutout");
+    QRect area;
+
+    if (cutout == 3) {
+
+        // Cut out a centered rectangle of the requested size
+        const QSize size = QSize(prefs.number("Cap.ScreenshotWidth"), prefs.number("Cap.ScreenshotHeight"))
+            .boundedTo(image.size()).expandedTo({ 1, 1 });
+        area = QRect(QPoint((image.width() - size.width()) / 2, (image.height() - size.height()) / 2), size);
+
+    } else if (m_machine) {
+
+        const QRectF r = m_machine->cutout(cutout);
+        area = QRectF(r.x() * image.width(), r.y() * image.height(),
+                      r.width() * image.width(), r.height() * image.height()).toRect();
+    }
+    area = area.intersected(image.rect());
+    saveScreenshot(area.isEmpty() ? image : image.copy(area));
+}
+
+void
+AmigaScreen::saveScreenshot(const QImage &image)
+{
+    const auto type = ImageType(Preferences::instance().number("Cap.ScreenshotFormat"));
+    const QString path = nextScreenshot(type);
+    if (saveImage(image, path, type)) {
+        Q_EMIT screenshotSaved(QUrl::fromLocalFile(path));
+    } else {
+        Q_EMIT screenshotFailed(tr("The file %1 could not be written.").arg(path));
+    }
+}
+
+double
+AmigaScreen::measureFps()
+{
+    QMutexLocker guard(&stats->mutex);
+    const double seconds = fpsClock.isValid() ? double(fpsClock.nsecsElapsed()) / 1e9 : 0;
+    const double result = seconds > 0 ? double(stats->frames - lastFrames) / seconds : 0;
+    lastFrames = stats->frames;
+    fpsClock.start();
+    return result;
 }
 
 //
@@ -342,17 +453,25 @@ AmigaScreen::event(QEvent *event)
 void
 AmigaScreen::keyPressEvent(QKeyEvent *event)
 {
-    const int key = amigaKeyCode(event->nativeScanCode());
-    if (key >= 0 && m_machine && !event->isAutoRepeat()) m_machine->press(key);
     event->accept();
+    if (event->isAutoRepeat() || event->nativeScanCode() < 8) return;
+
+    if (event->key() == Qt::Key_Escape && window() && window()->visibility() == QWindow::FullScreen
+        && Preferences::instance().flag("General.FullscreenExitOnEsc")) {
+        Q_EMIT exitFullscreenRequested();
+        return;
+    }
+
+    // XKB codes are Linux key codes plus 8
+    if (m_machine) m_machine->hostKey(int(event->nativeScanCode()) - 8, true);
 }
 
 void
 AmigaScreen::keyReleaseEvent(QKeyEvent *event)
 {
-    const int key = amigaKeyCode(event->nativeScanCode());
-    if (key >= 0 && m_machine && !event->isAutoRepeat()) m_machine->release(key);
     event->accept();
+    if (event->isAutoRepeat() || event->nativeScanCode() < 8) return;
+    if (m_machine) m_machine->hostKey(int(event->nativeScanCode()) - 8, false);
 }
 
 void
@@ -369,7 +488,7 @@ AmigaScreen::mousePressEvent(QMouseEvent *event)
 
     // The click that grabs the mouse is not passed on
     if (!mouseGrabbed()) {
-        if (event->button() == Qt::LeftButton) grabMouse();
+        if (event->button() == Qt::LeftButton && Preferences::instance().flag("General.RetainMouseByClick")) grabMouse();
     } else if (m_machine) {
         m_machine->mouseButton(event->button(), true);
     }
@@ -390,8 +509,24 @@ AmigaScreen::mouseMoveEvent(QMouseEvent *event)
 }
 
 void
+AmigaScreen::cursorMoved()
+{
+    if (mouseGrabbed()) return;
+    unsetCursor();
+    idleTimer.start();
+}
+
+void
+AmigaScreen::hoverEnterEvent(QHoverEvent *event)
+{
+    if (window() && window()->isActive() && Preferences::instance().flag("General.RetainMouseByEntering")) grabMouse();
+    QQuickRhiItem::hoverEnterEvent(event);
+}
+
+void
 AmigaScreen::hoverMoveEvent(QHoverEvent *event)
 {
+    cursorMoved();
     if (mouseGrabbed()) PointerLock::instance().handleMove(event->globalPosition());
     QQuickRhiItem::hoverMoveEvent(event);
 }

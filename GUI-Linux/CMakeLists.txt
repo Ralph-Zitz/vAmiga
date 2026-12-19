@@ -20,15 +20,23 @@ find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 
 qt_standard_project_setup(REQUIRES 6.8)
 
-qt_add_executable(vamiga
-  src/main.cpp
+# Everything except the entry point is shared with the tests
+set(SOURCES
   src/Machine.h          src/Machine.cpp
+  src/MachineSupport.h   src/MachineMedia.cpp   src/MachineSettings.cpp
   src/AudioOutput.h      src/AudioOutput.cpp
-  src/AmigaScreen.h          src/AmigaScreen.cpp
+  src/AmigaScreen.h      src/AmigaScreen.cpp
+  src/DiskExporter.h     src/DiskExporter.cpp
+  src/DisplayMode.h      src/DisplayMode.cpp
+  src/GamePads.h         src/GamePads.cpp
+  src/ImageFile.h        src/ImageFile.cpp
+  src/ImageStore.h
   src/PointerLock.h      src/PointerLock.cpp
+  src/Preferences.h      src/Preferences.cpp
   src/KeyMap.h           src/KeyMap.cpp
   src/MemoryModel.h      src/MemoryModel.cpp
 )
+qt_add_executable(vamiga src/main.cpp src/App.h ${SOURCES})
 
 # Wayland protocols for grabbing the mouse and the desktop's shortcut keys. They
 # are built separately, because the C++ flags of the core do not apply to C.
@@ -50,29 +58,47 @@ foreach(protocol
   target_sources(protocols PRIVATE ${out}-client.h ${out}.c)
 endforeach()
 
-qt_add_qml_module(vamiga
-  URI vAmiga
-  QML_FILES
-    qml/Main.qml
-    qml/DriveStatus.qml
-    qml/SettingsWindow.qml
-    qml/InspectorWindow.qml
-    qml/OptionSlider.qml
-    qml/OptionCombo.qml
-)
+file(GLOB QML_FILES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS qml/*.qml)
+file(GLOB ICONS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS icons/*.svg)
+qt_add_qml_module(vamiga URI vAmiga QML_FILES ${QML_FILES})
+qt_add_resources(vamiga "icons" PREFIX "/" FILES ${ICONS})
 
-qt_add_shaders(vamiga "shaders"
-  PREFIX "/"
-  FILES shaders/merge.comp shaders/screen.vert shaders/screen.frag
-  GLSL "310es,430")
+set(SHADERS shaders/merge.comp shaders/screen.vert shaders/screen.frag)
+qt_add_shaders(vamiga "shaders" PREFIX "/" FILES ${SHADERS} GLSL "310es,430")
 
-# Free AROS replacement ROMs, shared with the macOS app
-set(BINARY_ASSETS ${CMAKE_CURRENT_SOURCE_DIR}/../Resources/Assets.xcassets/Binary)
-set(AROS_ROM ${BINARY_ASSETS}/aros-20250219-rom.dataset/aros-20250219-rom.bin)
-set(AROS_EXT ${BINARY_ASSETS}/aros-20250219-ext.dataset/aros-20250219-ext.bin)
-set_source_files_properties(${AROS_ROM} PROPERTIES QT_RESOURCE_ALIAS aros-rom.bin)
-set_source_files_properties(${AROS_EXT} PROPERTIES QT_RESOURCE_ALIAS aros-ext.bin)
-qt_add_resources(vamiga "roms" PREFIX "/roms" FILES ${AROS_ROM} ${AROS_EXT})
+# Free ROMs, sounds, and the gamepad database, shared with the macOS app
+function(add_media target)
+  set(resources ${CMAKE_CURRENT_SOURCE_DIR}/../Resources)
+  set(roms)
+  foreach(name aros-20260820-rom aros-20260820-ext aros-20250219-rom aros-20250219-ext
+               aros-svn55696-rom aros-svn55696-ext aros-svn54705-rom aros-svn54705-ext
+               diagrom-20 diagrom-13 diagrom-121 emutos-13 kickslopstart-00-02-72)
+    file(GLOB file ${resources}/Assets.xcassets/Binary/${name}.dataset/*.bin
+                   ${resources}/Assets.xcassets/Binary/${name}.dataset/*.rom
+                   ${resources}/Assets.xcassets/Binary/${name}.dataset/*.img)
+    string(REGEX REPLACE "-(rom|ext)$" "" base ${name})
+    set(kind rom)
+    if(name MATCHES "-ext$")
+      set(kind ext)
+    endif()
+    set_source_files_properties(${file} PROPERTIES QT_RESOURCE_ALIAS ${base}-${kind}.bin)
+    list(APPEND roms ${file})
+  endforeach()
+  qt_add_resources(${target} "${target}_roms" PREFIX "/roms" FILES ${roms})
+
+  set(sounds)
+  foreach(name insert eject drive_head hdr_click)
+    set(file ${resources}/sounds/${name}.aiff)
+    set_source_files_properties(${file} PROPERTIES QT_RESOURCE_ALIAS ${name}.aiff)
+    list(APPEND sounds ${file})
+  endforeach()
+  qt_add_resources(${target} "${target}_sounds" PREFIX "/sounds" FILES ${sounds})
+
+  set(database ${resources}/gamecontrollerdb.txt)
+  set_source_files_properties(${database} PROPERTIES QT_RESOURCE_ALIAS gamecontrollerdb.txt)
+  qt_add_resources(${target} "${target}_database" PREFIX "/" FILES ${database})
+endfunction()
+add_media(vamiga)
 
 target_compile_definitions(vamiga PRIVATE QT_NO_KEYWORDS)
 target_include_directories(vamiga PRIVATE src)
@@ -85,16 +111,29 @@ target_link_libraries(vamiga PRIVATE
 find_package(Qt6 QUIET COMPONENTS Test)
 if(Qt6Test_FOUND)
   enable_testing()
-  qt_add_executable(guitest tests/GuiTest.cpp
-    src/Machine.h src/Machine.cpp src/AudioOutput.cpp src/AmigaScreen.h src/AmigaScreen.cpp
-    src/PointerLock.h src/PointerLock.cpp src/KeyMap.cpp src/MemoryModel.h src/MemoryModel.cpp)
-  qt_add_resources(guitest "testroms" PREFIX "/roms" FILES ${AROS_ROM} ${AROS_EXT})
+  qt_add_executable(guitest tests/GuiTest.cpp ${SOURCES})
+  add_media(guitest)
   target_compile_definitions(guitest PRIVATE QT_NO_KEYWORDS)
   target_include_directories(guitest PRIVATE src)
   target_link_libraries(guitest PRIVATE VACore Qt6::Core Qt6::Gui Qt6::GuiPrivate Qt6::Qml Qt6::Quick
     Qt6::Test SDL3::SDL3 protocols)
   add_test(NAME GuiTest COMMAND guitest)
   set_tests_properties(GuiTest PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SDL_AUDIO_DRIVER=dummy")
+
+  # Operates the real windows with simulated clicks and keys
+  qt_add_executable(uitest tests/UiTest.cpp src/App.h ${SOURCES})
+  qt_add_qml_module(uitest URI vAmiga QML_FILES ${QML_FILES}
+    OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/uitest_qml/vAmiga)
+  qt_add_resources(uitest "uitest_icons" PREFIX "/" FILES ${ICONS})
+  qt_add_shaders(uitest "uitest_shaders" PREFIX "/" FILES ${SHADERS} GLSL "310es,430")
+  add_media(uitest)
+  target_compile_definitions(uitest PRIVATE QT_NO_KEYWORDS)
+  target_include_directories(uitest PRIVATE src)
+  target_link_libraries(uitest PRIVATE VACore Qt6::Core Qt6::Gui Qt6::GuiPrivate Qt6::Qml Qt6::Quick
+    Qt6::QuickControls2 Qt6::Test SDL3::SDL3 protocols)
+  add_test(NAME UiTest COMMAND uitest)
+  set_tests_properties(UiTest PROPERTIES ENVIRONMENT
+    "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;SDL_AUDIO_DRIVER=dummy")
 endif()
 
 install(TARGETS vamiga RUNTIME DESTINATION bin)

@@ -11,25 +11,18 @@
 #include "VAmiga.h"
 #include "Option.h"
 #include "AudioOutput.h"
+#include "GamePads.h"
+#include "KeyMap.h"
+#include "MachineSupport.h"
+#include "Preferences.h"
+#include "Snapshot.h"
+#include <linux/input-event-codes.h>
+#include <sstream>
 #include <algorithm>
 
 using namespace vamiga;
 
-static std::filesystem::path
-fsPath(const QString &path)
-{
-    return std::filesystem::path(path.toStdU16String());
-}
-
-static QString
-romPath(const QString &name)
-{
-    const QDir dir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/Roms");
-    dir.mkpath(".");
-    return dir.filePath(name);
-}
-
-static std::optional<Opt>
+std::optional<Opt>
 findOption(const QString &key)
 {
     static const auto map = [] {
@@ -59,8 +52,8 @@ receive(const void *listener, Message msg, std::exception_ptr exception)
         case Msg::SNAPSHOT_TAKEN:
 
             // The receiver owns the snapshot
-            delete static_cast<Snapshot *>(msg.snapshot.snapshot);
-            return;
+            copy.snapshot.reset(static_cast<Snapshot *>(msg.snapshot.snapshot));
+            break;
 
         case Msg::VIEWPORT:
 
@@ -68,7 +61,7 @@ receive(const void *listener, Message msg, std::exception_ptr exception)
             break;
 
         case Msg::DRIVE_CONNECT: case Msg::DRIVE_LED: case Msg::DRIVE_MOTOR: case Msg::DRIVE_STEP:
-        case Msg::DRIVE_POLL: case Msg::DISK_INSERT: case Msg::DISK_EJECT:
+        case Msg::DRIVE_POLL: case Msg::DISK_INSERT: case Msg::DISK_EJECT: case Msg::HDR_STEP:
 
             copy.payload = { msg.drive.nr, msg.drive.value, msg.drive.volume, msg.drive.pan };
             break;
@@ -89,8 +82,23 @@ receive(const void *listener, Message msg, std::exception_ptr exception)
     Q_EMIT machine->messageReceived(copy);
 }
 
-Machine::Machine(QObject *parent) : QObject(parent), emu(std::make_shared<VAmiga>())
+/* The saved options must be loaded before the emulator is created, because the
+ * emulator configures itself with them.
+ */
+static std::shared_ptr<VAmiga>
+makeEmulator()
 {
+    Preferences::instance();
+    return std::make_shared<VAmiga>();
+}
+
+Machine::Machine(QObject *parent) : QObject(parent), emu(makeEmulator())
+{
+    auto &prefs = Preferences::instance();
+    gameDevices = { prefs.number("Peripherals.GameDevice1"), prefs.number("Peripherals.GameDevice2") };
+    connect(&GamePads::instance(), &GamePads::action, this, &Machine::triggerDevice);
+    connect(&GamePads::instance(), &GamePads::devicesChanged, this, &Machine::gameDevicesChanged);
+
     connect(this, &Machine::messageReceived, this, &Machine::process, Qt::QueuedConnection);
 
     updateTextureRect();
@@ -176,27 +184,51 @@ Machine::romTitle() const
     return QString::fromUtf8(traits.title);
 }
 
-QVariantList
-Machine::drives() const
+bool Machine::tracking() const { return emu->isTracking(); }
+bool Machine::halted() const { return emu->cpu.getInfo().halt; }
+int Machine::speed() const { return int(emu->get(Opt::AMIGA_SPEED_BOOST)); }
+int Machine::warpMode() const { return int(emu->get(Opt::AMIGA_WARP_MODE)); }
+
+void
+Machine::setSpeed(int percent)
 {
+    emu->setAsync(Opt::AMIGA_SPEED_BOOST, std::clamp(percent, 50, 200));
+}
+
+QVariantList
+Machine::servers() const
+{
+    const auto info = emu->remoteManager.getInfo();
+    const SrvState states[] = { info.rshInfo.state, info.rpcInfo.state, info.gdbInfo.state, info.promInfo.state, info.serInfo.state };
+
     QVariantList result;
-
-    for (int i = 0; i < 4; i++) {
-
-        const auto &info = emu->df[i]->getInfo();
-        result.append(QVariantMap {
-            { "nr", i },
-            { "connected", info.isConnected },
-            { "hasDisk", info.hasDisk },
-            { "modified", info.hasModifiedDisk },
-            { "writeProtected", info.hasProtectedDisk },
-            { "motor", info.motor },
-            { "writing", info.writing },
-            { "cylinder", int(info.head.cylinder) },
-            { "name", diskNames[size_t(i)] }
-        });
-    }
+    for (const auto state : states) result.append(int(state));
     return result;
+}
+
+QString
+Machine::stateDescription() const
+{
+    std::stringstream ss;
+    emu->suspend();
+    emu->amiga.dump(Category::Trace, ss);
+    emu->resume();
+    return QString::fromStdString(ss.str());
+}
+
+QVariantMap
+Machine::activity(int type, double gpuFps) const
+{
+    const double acceleration = double(std::max<i64>(1, emu->get(Opt::CPU_OVERCLOCKING)));
+    const double fill = emu->audioPort.getMetrics().fillLevel;
+
+    switch (type) {
+        case 0: return { { "text", QString("%1 MHz").arg(megahertz * acceleration, 0, 'f', 2) }, { "level", megahertz / 14.0 } };
+        case 1: return { { "text", QString("%1 Hz").arg(qRound(emulatedFps)) }, { "level", emulatedFps / 120.0 } };
+        case 2: return { { "text", QString("%1% CPU").arg(qRound(100 * cpuLoad())) }, { "level", cpuLoad() }, { "load", true } };
+        case 3: return { { "text", QString("%1 FPS").arg(qRound(gpuFps)) }, { "level", gpuFps / 120.0 } };
+        default: return { { "text", QString("Fill level %1%").arg(qRound(100 * fill)) }, { "level", fill } };
+    }
 }
 
 /* Counts the emulated frames. The core's own counter is of no use here, because
@@ -214,6 +246,12 @@ Machine::updateMetrics()
     if (metricsClock.isValid() && metricsClock.elapsed() > 0) {
         const double current = 1000.0 * double(nr - lastFrame) / double(metricsClock.elapsed());
         emulatedFps = running() ? std::max(0.0, 0.5 * emulatedFps + 0.5 * current) : 0.0;
+
+        // The clock counts CPU cycles (7.09 million per second in PAL mode)
+        const auto clock = emu->cpu.getInfo().clock;
+        const double mhz = double(clock - lastClock) / 1000.0 / double(metricsClock.elapsed());
+        megahertz = running() ? std::max(0.0, 0.5 * megahertz + 0.5 * mhz) : 0.0;
+        lastClock = clock;
     }
     metricsClock.start();
     lastFrame = nr;
@@ -251,113 +289,54 @@ Machine::toggleRun()
 void
 Machine::toggleWarp()
 {
-    const auto mode = Warp(emu->get(Opt::AMIGA_WARP_MODE));
-    const auto next = mode == Warp::ALWAYS ? Warp::NEVER : Warp::ALWAYS;
-    emu->setAsync(Opt::AMIGA_WARP_MODE, i64(next));
+    Warp next;
+    switch (Warp(emu->get(Opt::AMIGA_WARP_MODE))) {
+        case Warp::AUTO:  next = Warp::NEVER; break;
+        case Warp::NEVER: next = Warp::ALWAYS; break;
+        default:          next = Warp::AUTO; break;
+    }
+    emu->set(Opt::AMIGA_WARP_MODE, i64(next));
+    Q_EMIT optionsChanged();
+    Q_EMIT stateChanged();
+}
+
+void
+Machine::powerOff()
+{
+    if (powered()) togglePower();
+}
+
+void Machine::stepInto() { if (powered()) emu->stepInto(); }
+void Machine::stepOver() { if (powered()) emu->stepOver(); }
+void Machine::finishLine() { if (powered()) emu->finishLine(); }
+void Machine::finishFrame() { if (powered()) emu->finishFrame(); }
+
+void
+Machine::setActive(bool active)
+{
+    if (!active && running() && Preferences::instance().flag("General.PauseInBackground")) {
+        pausedInBackground = true;
+        toggleRun();
+    } else if (active && pausedInBackground) {
+        pausedInBackground = false;
+        if (powered() && !running()) toggleRun();
+    }
+}
+
+void
+Machine::setRefreshRate(qreal hz)
+{
+    if (hz > 0) emu->setAsync(Opt::HOST_REFRESH_RATE, qRound(hz));
 }
 
 void
 Machine::reset()
 {
-    attempt(tr("The machine could not be reset"), [&] { emu->hardReset(); });
-}
-
-//
-// Managing media files
-//
-
-void
-Machine::openFile(const QUrl &url)
-{
-    const QString suffix = QFileInfo(url.toLocalFile()).suffix().toLower();
-
-    if (suffix == "rom" || suffix == "bin") {
-        loadRom(url);
-    } else {
-        insertDisk(0, url);
-    }
-}
-
-void
-Machine::insertDisk(int nr, const QUrl &url)
-{
-    if (nr < 0 || nr > 3 || !url.isLocalFile()) return;
-
-    // The outcome is reported by a DISK_INSERT message
-    pendingNames[size_t(nr)] = QFileInfo(url.toLocalFile()).completeBaseName();
-    emu->df[nr]->insertAsync(fsPath(url.toLocalFile()), false);
-}
-
-void
-Machine::ejectDisk(int nr)
-{
-    if (nr < 0 || nr > 3) return;
-    attempt(tr("The disk could not be ejected"), [&] { emu->df[nr]->ejectDisk(); });
-}
-
-void
-Machine::loadRom(const QUrl &url, bool extension)
-{
-    if (!url.isLocalFile()) return;
-    const auto path = fsPath(url.toLocalFile());
-
-    const bool ok = attempt(tr("The ROM could not be loaded"), [&] {
-
-        // ROMs can only be exchanged while the machine is switched off
-        emu->powerOff();
-        if (extension) emu->mem.loadExt(path); else emu->mem.loadRom(path);
+    attempt(tr("The machine could not be reset"), [&] {
+        emu->hardReset();
+        emu->run();
     });
-    if (ok) saveRoms();
-
-    Q_EMIT romChanged();
     Q_EMIT stateChanged();
-    if (hasRom() && !powered()) togglePower();
-}
-
-void
-Machine::installAros()
-{
-    const auto read = [](const QString &name) {
-        QFile file(name);
-        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
-    };
-    const QByteArray rom = read(":/roms/aros-rom.bin");
-    const QByteArray ext = read(":/roms/aros-ext.bin");
-
-    const bool ok = attempt(tr("The AROS ROM could not be installed"), [&] {
-
-        emu->powerOff();
-        emu->mem.loadRom(reinterpret_cast<const u8 *>(rom.constData()), rom.size());
-        emu->mem.loadExt(reinterpret_cast<const u8 *>(ext.constData()), ext.size());
-        emu->set(Opt::MEM_EXT_START, 0xE0);
-
-        // AROS needs at least 1 MB of memory
-        const auto ram = emu->get(Opt::MEM_CHIP_RAM) + emu->get(Opt::MEM_SLOW_RAM) + emu->get(Opt::MEM_FAST_RAM);
-        if (ram < 1024) emu->set(Opt::MEM_SLOW_RAM, 512);
-    });
-    if (ok) saveRoms();
-
-    Q_EMIT romChanged();
-    Q_EMIT stateChanged();
-    Q_EMIT optionsChanged();
-    if (hasRom() && !powered()) togglePower();
-}
-
-bool
-Machine::saveTexture(const QString &path)
-{
-    return attempt(tr("The picture could not be saved"), [&] { emu->videoPort.saveTexture(fsPath(path)); });
-}
-
-void
-Machine::saveRoms()
-{
-    attempt(tr("The ROM could not be stored for the next session"), [&] {
-
-        const auto &config = emu->mem.getConfig();
-        if (config.romSize > 0) emu->mem.saveRom(fsPath(romPath("rom.bin")));
-        if (config.extSize > 0) emu->mem.saveExt(fsPath(romPath("ext.bin")));
-    });
 }
 
 //
@@ -449,25 +428,145 @@ Machine::cpuState(int instructions) const
 
 void Machine::press(int keyCode) { emu->keyboard.press(KeyCode(keyCode)); }
 void Machine::release(int keyCode) { emu->keyboard.release(KeyCode(keyCode)); }
-void Machine::releaseAllKeys() { emu->keyboard.releaseAll(); }
+void Machine::resetKeyboard() { emu->keyboard.releaseAll(); }
+
+void
+Machine::setGameDevice(int port, int device)
+{
+    auto &current = gameDevices[size_t(port)];
+    if (current == device) return;
+
+    releaseKeyset(port);
+    current = device;
+
+    // A device can only be connected to one port
+    auto &other = gameDevices[size_t(1 - port)];
+    if (device >= 0 && other == device) {
+        releaseKeyset(1 - port);
+        other = -1;
+    }
+    Q_EMIT gameDevicesChanged();
+}
+
+// Passes an action on to the port the device is connected to
+void
+Machine::triggerDevice(int device, int action)
+{
+    for (int port = 0; port < 2; port++) {
+
+        if (gameDevices[size_t(port)] != device) continue;
+        auto &control = port ? emu->controlPort2 : emu->controlPort1;
+        if (device == 0) {
+            control.mouse.trigger(GamePadAction(action));
+        } else {
+            control.joystick.trigger(GamePadAction(action));
+        }
+    }
+}
+
+void
+Machine::releaseKeyset(int port)
+{
+    const int device = gameDevices[size_t(port)];
+    if (device < 0) return;
+
+    if (device == 0) {
+        for (const auto a : { GamePadAction::RELEASE_LEFT, GamePadAction::RELEASE_MIDDLE, GamePadAction::RELEASE_RIGHT }) {
+            triggerDevice(device, int(a));
+        }
+    } else {
+        triggerDevice(device, int(GamePadAction::RELEASE_XY));
+        triggerDevice(device, int(GamePadAction::RELEASE_FIRE));
+    }
+    if (device < 3) pulled.removeIf([=](int entry) { return entry / 100 == device; });
+}
+
+void
+Machine::releaseAllKeys()
+{
+    emu->keyboard.releaseAll();
+    for (int port = 0; port < 2; port++) if (gameDevices[size_t(port)] < 3) releaseKeyset(port);
+}
+
+void
+Machine::hostKey(int key, bool down)
+{
+    const auto &prefs = Preferences::instance();
+
+    if (key == KEY_CAPSLOCK && prefs.flag("Controls.CapsLockWarp")) {
+
+        if (!down) return;
+        if (savedWarpMode < 0) {
+            savedWarpMode = warpMode();
+            emu->setAsync(Opt::AMIGA_WARP_MODE, i64(Warp::ALWAYS));
+        } else {
+            emu->setAsync(Opt::AMIGA_WARP_MODE, savedWarpMode);
+            savedWarpMode = -1;
+        }
+        return;
+    }
+
+    // Check if the key belongs to an emulated mouse or joystick
+    for (const int device : gameDevices) {
+
+        if (device < 0 || device > 2) continue;
+        const int action = prefs.keysetAction(device, key);
+        if (action < 0) continue;
+
+        const int id = 100 * device;
+        const auto isDown = [&](GamePadAction a) { return pulled.contains(id + int(a)); };
+        if (down) pulled.insert(id + action); else pulled.remove(id + action);
+
+        GamePadAction result = GamePadAction(action);
+        if (!down) {
+
+            // If the opposite key is still down, it takes over
+            switch (result) {
+                case GamePadAction::PULL_UP:
+                    result = isDown(GamePadAction::PULL_DOWN) ? GamePadAction::PULL_DOWN : GamePadAction::RELEASE_Y; break;
+                case GamePadAction::PULL_DOWN:
+                    result = isDown(GamePadAction::PULL_UP) ? GamePadAction::PULL_UP : GamePadAction::RELEASE_Y; break;
+                case GamePadAction::PULL_LEFT:
+                    result = isDown(GamePadAction::PULL_RIGHT) ? GamePadAction::PULL_RIGHT : GamePadAction::RELEASE_X; break;
+                case GamePadAction::PULL_RIGHT:
+                    result = isDown(GamePadAction::PULL_LEFT) ? GamePadAction::PULL_LEFT : GamePadAction::RELEASE_X; break;
+                case GamePadAction::PRESS_FIRE:   result = GamePadAction::RELEASE_FIRE; break;
+                case GamePadAction::PRESS_FIRE2:  result = GamePadAction::RELEASE_FIRE2; break;
+                case GamePadAction::PRESS_FIRE3:  result = GamePadAction::RELEASE_FIRE3; break;
+                case GamePadAction::PRESS_LEFT:   result = GamePadAction::RELEASE_LEFT; break;
+                case GamePadAction::PRESS_MIDDLE: result = GamePadAction::RELEASE_MIDDLE; break;
+                case GamePadAction::PRESS_RIGHT:  result = GamePadAction::RELEASE_RIGHT; break;
+                default: break;
+            }
+        }
+        triggerDevice(device, int(result));
+        if (prefs.flag("Controls.DisconnectKeys")) return;
+    }
+
+    if (const int code = amigaKeyCode(quint32(key) + 8); code >= 0) {
+        if (down) press(code); else release(code);
+    }
+}
 
 bool
 Machine::moveMouse(qreal dx, qreal dy)
 {
     const bool shaken = emu->controlPort1.mouse.detectShakeDxDy(dx, dy);
-    emu->controlPort1.mouse.setDxDy(dx, dy);
+    if (gameDevices[0] == 0) emu->controlPort1.mouse.setDxDy(dx, dy);
+    if (gameDevices[1] == 0) emu->controlPort2.mouse.setDxDy(dx, dy);
     return shaken;
 }
 
 void
 Machine::mouseButton(Qt::MouseButton button, bool down)
 {
-    auto &mouse = emu->controlPort1.mouse;
-
     switch (button) {
-        case Qt::LeftButton:   mouse.trigger(down ? GamePadAction::PRESS_LEFT : GamePadAction::RELEASE_LEFT); break;
-        case Qt::RightButton:  mouse.trigger(down ? GamePadAction::PRESS_RIGHT : GamePadAction::RELEASE_RIGHT); break;
-        case Qt::MiddleButton: mouse.trigger(down ? GamePadAction::PRESS_MIDDLE : GamePadAction::RELEASE_MIDDLE); break;
+        case Qt::LeftButton:
+            triggerDevice(0, int(down ? GamePadAction::PRESS_LEFT : GamePadAction::RELEASE_LEFT)); break;
+        case Qt::RightButton:
+            triggerDevice(0, int(down ? GamePadAction::PRESS_RIGHT : GamePadAction::RELEASE_RIGHT)); break;
+        case Qt::MiddleButton:
+            triggerDevice(0, int(down ? GamePadAction::PRESS_MIDDLE : GamePadAction::RELEASE_MIDDLE)); break;
         default: break;
     }
 }
@@ -477,15 +576,49 @@ Machine::mouseButton(Qt::MouseButton button, bool down)
 //
 
 void
+Machine::playSound(const CoreMessage &msg)
+{
+    Sound sound = Sound::STEP;
+    if (Msg(msg.type) == Msg::DISK_INSERT) sound = Sound::INSERT;
+    if (Msg(msg.type) == Msg::DISK_EJECT) sound = Sound::EJECT;
+    if (Msg(msg.type) == Msg::HDR_STEP) sound = Sound::MOVE;
+    if (audio) audio->play(sound, msg.payload[2], msg.payload[3]);
+}
+
+void
 Machine::process(const CoreMessage &msg)
 {
-    const auto drive = size_t(std::clamp(msg.payload[0], 0, 3));
+    const auto info = [&](const QString &text) { infoText = text; Q_EMIT stateChanged(); };
 
     switch (Msg(msg.type)) {
 
-        case Msg::POWER: case Msg::RUN: case Msg::PAUSE: case Msg::WARP: case Msg::RESET:
+        case Msg::POWER: case Msg::RUN: case Msg::RESET: case Msg::STEP:
+            infoText.clear();
             Q_EMIT stateChanged();
             break;
+
+        case Msg::PAUSE: case Msg::WARP: case Msg::TRACK: case Msg::CPU_HALT:
+            Q_EMIT stateChanged();
+            break;
+
+        case Msg::MUTE:
+            muted = msg.value != 0;
+            Q_EMIT stateChanged();
+            break;
+
+        case Msg::SHUTDOWN: case Msg::ABORT:
+            Q_EMIT quitRequested();
+            break;
+
+        case Msg::BREAKPOINT_REACHED: info(tr("Breakpoint reached")); break;
+        case Msg::WATCHPOINT_REACHED: info(tr("Watchpoint reached")); break;
+        case Msg::CATCHPOINT_REACHED: info(tr("Exception vector caught")); break;
+        case Msg::SWTRAP_REACHED:     info(tr("Software trap reached")); break;
+        case Msg::COPPERBP_REACHED:   info(tr("Copper breakpoint reached")); break;
+        case Msg::COPPERWP_REACHED:   info(tr("Copper watchpoint reached")); break;
+        case Msg::BEAMTRAP_REACHED:   info(tr("Beamtrap reached")); break;
+        case Msg::EOL_REACHED:        info(tr("End of line reached")); break;
+        case Msg::EOF_REACHED:        info(tr("End of frame reached")); break;
 
         case Msg::POWER_LED_ON:  powerLed = 1.0; Q_EMIT powerLedChanged(); break;
         case Msg::POWER_LED_DIM: powerLed = 0.5; Q_EMIT powerLedChanged(); break;
@@ -512,21 +645,83 @@ Machine::process(const CoreMessage &msg)
 
         case Msg::DISK_INSERT:
             if (msg.error.isEmpty()) {
-                diskNames[drive] = pendingNames[drive];
+                playSound(msg);
+                diskInserted(std::clamp(msg.payload[0], 0, 3));
             } else {
+                pendingDisks[size_t(std::clamp(msg.payload[0], 0, 3))].clear();
                 Q_EMIT failed(tr("The disk could not be inserted"), msg.error);
             }
             Q_EMIT drivesChanged();
             break;
 
-        case Msg::DISK_EJECT:
-            diskNames[drive].clear();
+        case Msg::DISK_EJECT: case Msg::DRIVE_STEP: case Msg::DRIVE_POLL: case Msg::HDR_STEP:
+            playSound(msg);
             Q_EMIT drivesChanged();
             break;
 
-        case Msg::DRIVE_CONNECT: case Msg::DRIVE_LED: case Msg::DRIVE_MOTOR: case Msg::DRIVE_STEP:
-        case Msg::DISK_PROTECTED:
+        case Msg::DRIVE_CONNECT: case Msg::HDC_CONNECT:
             Q_EMIT drivesChanged();
+            Q_EMIT optionsChanged();
+            break;
+
+        case Msg::DRIVE_SELECT: case Msg::DRIVE_READ: case Msg::DRIVE_WRITE: case Msg::DRIVE_LED: case Msg::DRIVE_MOTOR:
+        case Msg::DISK_PROTECTED: case Msg::HDC_STATE: case Msg::HDR_ATTACH: case Msg::HDR_DETACH:
+        case Msg::HDR_IDLE: case Msg::HDR_READ: case Msg::HDR_WRITE:
+            Q_EMIT drivesChanged();
+            break;
+
+        case Msg::ROM_LOADED:
+            Q_EMIT romChanged();
+            break;
+
+        case Msg::CTRL_AMIGA_AMIGA:
+            reset();
+            break;
+
+        case Msg::SNAPSHOT_TAKEN:
+            appendSnapshot(msg.snapshot);
+            break;
+
+        case Msg::SNAPSHOT_RESTORED:
+            if (!msg.error.isEmpty()) {
+                Q_EMIT failed(tr("The snapshot could not be restored"), msg.error);
+                break;
+            }
+            updateTextureRect();
+            Q_EMIT flash();
+            Q_EMIT drivesChanged();
+            Q_EMIT optionsChanged();
+            Q_EMIT stateChanged();
+            break;
+
+        case Msg::SNAPSHOT_SAVED:
+            if (!msg.error.isEmpty()) Q_EMIT failed(tr("The snapshot could not be saved"), msg.error);
+            break;
+
+        case Msg::WORKSPACE_SAVED:
+            if (msg.error.isEmpty()) {
+                workspace = pendingWorkspace;
+                Preferences::instance().addRecent("workspace", workspace);
+                Q_EMIT workspaceChanged();
+            } else {
+                Q_EMIT failed(tr("The workspace could not be saved"), msg.error);
+            }
+            break;
+
+        case Msg::WORKSPACE_LOADED:
+            updateTextureRect();
+            Q_EMIT romChanged();
+            Q_EMIT drivesChanged();
+            Q_EMIT optionsChanged();
+            Q_EMIT stateChanged();
+            break;
+
+        case Msg::SHAKING:
+            Q_EMIT shaken();
+            break;
+
+        case Msg::SRV_STATE:
+            Q_EMIT serversChanged();
             break;
 
         default:
@@ -542,6 +737,9 @@ Machine::updateTextureRect()
 {
     const qreal texW = Tex::width, texH = Tex::height;
     QRectF rect;
+    const auto normalized = [&](const QRectF &r) {
+        return QRectF(r.x() / texW, r.y() / texH, r.width() / texW, r.height() / texH);
+    };
 
     if (emu->get(Opt::XRAY_OVERLAY)) {
 
@@ -555,6 +753,7 @@ Machine::updateTextureRect()
         const qreal y1 = qreal(pal ? PAL::VBLANK_CNT : NTSC::VBLANK_CNT);
         const qreal y2 = qreal(pal ? PAL::VPOS_CNT : NTSC::VPOS_CNT);
         const QRectF largest(x1, y1, x2 - x1, y2 - y1 - 1);
+        largestRect = normalized(largest);
 
         qreal hZoom = qreal(emu->get(Opt::MON_HZOOM)) / 1000.0;
         qreal vZoom = qreal(emu->get(Opt::MON_VZOOM)) / 1000.0;
@@ -585,9 +784,25 @@ Machine::updateTextureRect()
         rect = QRectF(x, y, w, h);
     }
 
-    rect = QRectF(rect.x() / texW, rect.y() / texH, rect.width() / texW, rect.height() / texH);
+    rect = normalized(rect);
     if (rect != textureRect) {
         textureRect = rect;
         Q_EMIT textureRectChanged();
+    }
+}
+
+QRectF
+Machine::cutout(int type) const
+{
+    switch (type) {
+
+        case 1: return largestRect;
+
+        case 2: {
+            double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+            emu->videoPort.findInnerAreaNormalized(x1, x2, y1, y2);
+            return x2 > x1 && y2 > y1 ? QRectF(x1, y1, x2 - x1, y2 - y1) : largestRect;
+        }
+        default: return textureRect;
     }
 }

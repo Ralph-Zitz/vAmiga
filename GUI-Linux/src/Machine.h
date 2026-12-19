@@ -6,6 +6,7 @@
 #include <QElapsedTimer>
 #include <QObject>
 #include <QRectF>
+#include <QSet>
 #include <QTimer>
 #include <QUrl>
 #include <QVariant>
@@ -13,9 +14,11 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <vector>
 
-namespace vamiga { class VAmiga; }
+namespace vamiga { class VAmiga; class Snapshot; }
 class AudioOutput;
+class QImage;
 
 // GUI-side copy of a message sent by the emulator thread
 struct CoreMessage {
@@ -25,6 +28,7 @@ struct CoreMessage {
     qint64 value2 = 0;
     std::array<int, 4> payload {};  // Viewport coordinates or drive parameters
     QString error;
+    std::shared_ptr<vamiga::Snapshot> snapshot;
 };
 
 /* A single virtual Amiga. Each emulator window owns one. All functions must be
@@ -43,6 +47,18 @@ class Machine : public QObject {
     Q_PROPERTY(bool hasAudio READ hasAudio CONSTANT)
     Q_PROPERTY(qreal powerLed MEMBER powerLed NOTIFY powerLedChanged)
     Q_PROPERTY(QVariantList drives READ drives NOTIFY drivesChanged)
+    Q_PROPERTY(QVariantList hardDrives READ hardDrives NOTIFY drivesChanged)
+    Q_PROPERTY(bool muted MEMBER muted NOTIFY stateChanged)
+    Q_PROPERTY(bool tracking READ tracking NOTIFY stateChanged)
+    Q_PROPERTY(bool halted READ halted NOTIFY stateChanged)
+    Q_PROPERTY(QString infoText MEMBER infoText NOTIFY stateChanged)
+    Q_PROPERTY(int speed READ speed WRITE setSpeed NOTIFY optionsChanged)
+    Q_PROPERTY(int warpMode READ warpMode NOTIFY optionsChanged)
+    Q_PROPERTY(QVariantList servers READ servers NOTIFY serversChanged)
+    Q_PROPERTY(int gameDevice1 READ gameDevice1 WRITE setGameDevice1 NOTIFY gameDevicesChanged)
+    Q_PROPERTY(int gameDevice2 READ gameDevice2 WRITE setGameDevice2 NOTIFY gameDevicesChanged)
+    Q_PROPERTY(QVariantList snapshots READ snapshots NOTIFY snapshotsChanged)
+    Q_PROPERTY(QString workspace MEMBER workspace NOTIFY workspaceChanged)
     Q_PROPERTY(QRectF textureRect MEMBER textureRect NOTIFY textureRectChanged)
     Q_PROPERTY(double fps READ fps NOTIFY metricsChanged)
     Q_PROPERTY(double cpuLoad READ cpuLoad NOTIFY metricsChanged)
@@ -67,19 +83,93 @@ public:
     double fps() const { return emulatedFps; }
     double cpuLoad() const;
     int resyncs() const;
+    QVariantList hardDrives() const;
+    bool tracking() const;
+    bool halted() const;
+    int speed() const;
+    void setSpeed(int percent);
+    int warpMode() const;
+    QVariantList servers() const;
 
     // Controlling the machine
     Q_INVOKABLE void togglePower();
     Q_INVOKABLE void toggleRun();
     Q_INVOKABLE void toggleWarp();
     Q_INVOKABLE void reset();
+    Q_INVOKABLE void powerOff();
+    Q_INVOKABLE void stepInto();
+    Q_INVOKABLE void stepOver();
+    Q_INVOKABLE void finishLine();
+    Q_INVOKABLE void finishFrame();
+    Q_INVOKABLE QString stateDescription() const;
 
-    // Managing media files
+    // Tells the machine whether its window is active
+    Q_INVOKABLE void setActive(bool active);
+
+    // Informs the machine about the refresh rate of the monitor
+    Q_INVOKABLE void setRefreshRate(qreal hz);
+
+    // Returns the value for the activity display: text and level (0 to 1)
+    Q_INVOKABLE QVariantMap activity(int type, double gpuFps) const;
+
+    // Opens a file of any supported type
     Q_INVOKABLE void openFile(const QUrl &url);
+    static QString fileKind(const QString &path);
+
+    // Checks for unsaved disks. Returns an empty string if there are none, or if
+    // the user does not want to be asked. Use -1 to check all drives
+    Q_INVOKABLE QString unsavedFloppies(int nr = -1) const;
+    Q_INVOKABLE QString unsavedHardDrives(int nr = -1) const;
+
+    // Floppy drives
     Q_INVOKABLE void insertDisk(int nr, const QUrl &url);
     Q_INVOKABLE void ejectDisk(int nr);
+    Q_INVOKABLE bool newDisk(int nr, int fileSystem, int bootBlock, const QString &name, const QUrl &folder = {});
+    Q_INVOKABLE void exportDiskTo(int nr, const QString &path);
+    Q_INVOKABLE void setWriteProtected(int nr, bool value);
+
+    // Hard drives. Those functions that alter the configuration restart the machine
+    Q_INVOKABLE bool newHardDrive(int nr, int c, int h, int s, int fileSystem, const QString &name, const QUrl &folder = {});
+    Q_INVOKABLE void attachHardDrive(int nr, const QUrl &url);
+    Q_INVOKABLE void detachHardDrive(int nr);
+    Q_INVOKABLE void keepInMemory(int nr);
+    Q_INVOKABLE void keepInFile(int nr, const QUrl &url);
+    Q_INVOKABLE void persistHardDrive(int nr);
+    Q_INVOKABLE void setHardDriveProtected(int nr, bool value);
+    Q_INVOKABLE void setBootable(int nr, bool value);
+    Q_INVOKABLE void setWriteThrough(int nr, bool value);
+    Q_INVOKABLE QVariantMap geometry(int nr) const;
+    Q_INVOKABLE bool changeGeometry(int nr, int c, int h, int s);
+
+    // ROMs
     Q_INVOKABLE void loadRom(const QUrl &url, bool extension = false);
     Q_INVOKABLE void installAros();
+    Q_INVOKABLE void installBundledRom(const QString &name);
+    Q_INVOKABLE void removeRom(bool extension);
+    Q_INVOKABLE QVariantMap romInfo(bool extension) const;
+    Q_INVOKABLE QVariantList romLibrary(bool extension) const;
+    Q_INVOKABLE QUrl romFolder() const;
+
+    // Snapshots (kept in memory, the latest one comes last)
+    QVariantList snapshots() const;
+    Q_INVOKABLE bool takeSnapshot();
+    Q_INVOKABLE bool restoreSnapshot(int index = -1);
+    Q_INVOKABLE void deleteSnapshot(int index);
+    Q_INVOKABLE void loadSnapshot(const QUrl &url);
+    Q_INVOKABLE void saveSnapshot(const QUrl &url);
+
+    // Workspaces
+    Q_INVOKABLE void openWorkspace(const QUrl &url);
+    Q_INVOKABLE void saveWorkspace(const QUrl &url);
+
+    // Scripts
+    Q_INVOKABLE void runScript(const QUrl &url);
+
+    // Pictures. The emulator texture is returned with 'lines' rows per Amiga line
+    QImage texture(int lines) const;
+
+    // The part of the texture to show in a screenshot (in normalized coordinates)
+    QRectF cutout(int type) const;
     bool saveTexture(const QString &path);
 
     // Configuring the machine. Options are addressed by name, e.g., "MON.ZOOM"
@@ -87,10 +177,30 @@ public:
     Q_INVOKABLE bool setOption(const QString &key, qint64 value, int id = -1);
     Q_INVOKABLE QVariantList choices(const QString &key) const;
 
+    // Managing all options on a page of the settings window
+    Q_INVOKABLE void savePage(const QString &page);
+    Q_INVOKABLE void revertPage(const QString &page, const QString &preset = {});
+    Q_INVOKABLE QStringList presets(const QString &page) const;
+
+    // Presets for the entire machine. Kinds: "model", "monitor", "profile"
+    Q_INVOKABLE void applyPreset(const QString &kind, const QString &name);
+    Q_INVOKABLE QVariantMap summary() const;
+
+    // Deletes all saved settings
+    Q_INVOKABLE void factoryReset();
+
+    // Game devices: -1 = none, 0 = mouse, 1 and 2 = keysets, 3 to 6 = gamepads
+    int gameDevice1() const { return gameDevices[0]; }
+    int gameDevice2() const { return gameDevices[1]; }
+    void setGameDevice1(int device) { setGameDevice(0, device); }
+    void setGameDevice2(int device) { setGameDevice(1, device); }
+
     // Inspecting the machine
     Q_INVOKABLE QVariantMap cpuState(int instructions) const;
 
     // Input events
+    void hostKey(int key, bool down);       // Takes a Linux key code
+    Q_INVOKABLE void resetKeyboard();
     void press(int keyCode);
     void release(int keyCode);
     void releaseAllKeys();
@@ -106,6 +216,13 @@ Q_SIGNALS:
     void textureRectChanged();
     void metricsChanged();
     void optionsChanged();
+    void serversChanged();
+    void gameDevicesChanged();
+    void snapshotsChanged();
+    void workspaceChanged();
+    void flash();                           // A snapshot has been taken or restored
+    void shaken();
+    void quitRequested();
     void failed(const QString &title, const QString &details);
 
     // Emitted on the emulator thread
@@ -118,6 +235,18 @@ private:
     void updateTextureRect();
     void updateMetrics();
     void saveRoms();
+    void exchangeRom(const std::function<void()> &fn);
+    void restarting(const QString &title, const std::function<void()> &fn);
+    void appendSnapshot(std::shared_ptr<vamiga::Snapshot> snapshot);
+    void setGameDevice(int port, int device);
+    void triggerDevice(int device, int action);
+    void releaseKeyset(int port);
+    void playSound(const CoreMessage &msg);
+    void diskInserted(int nr);
+    QStringList describeModel(QSet<int> &warnings) const;
+    QStringList describeMonitor() const;
+    QStringList describeProfile() const;
+    QString currentPreset(const QString &kind) const;
     bool attempt(const QString &title, const std::function<void()> &fn);
 
     std::shared_ptr<vamiga::VAmiga> emu;
@@ -125,15 +254,28 @@ private:
     QTimer metricsTimer;
     QElapsedTimer metricsClock;
     qint64 lastFrame = 0;
+    qint64 lastClock = 0;
     double emulatedFps = 0;
+    double megahertz = 0;
 
     qreal powerLed = 0;
     int underflows = 0;
-    std::array<QString, 4> diskNames;
-    std::array<QString, 4> pendingNames;
+    bool muted = false;
+    bool pausedInBackground = false;
+    QString infoText;
+    QString workspace, pendingWorkspace;
+    std::array<QString, 4> pendingDisks;    // Files that are about to be inserted
+    std::array<QString, 4> pendingNames, diskNames;
 
-    // Texture cutout in normalized coordinates
-    QRectF textureRect;
+    std::array<int, 2> gameDevices { 0, -1 };
+    QSet<int> pulled;                       // Keyset actions in effect
+    qint64 savedWarpMode = -1;              // Set while Caps Lock controls warping
+
+    struct StoredSnapshot { std::shared_ptr<vamiga::Snapshot> data; int id; };
+    std::vector<StoredSnapshot> storedSnapshots;
+
+    // Texture cutout in normalized coordinates, and the largest possible one
+    QRectF textureRect, largestRect;
 
     // Area used by the running software, in texels (for auto-centering)
     QRectF viewport;
