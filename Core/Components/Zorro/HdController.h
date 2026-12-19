@@ -212,6 +212,9 @@ public:
 private:
     
     void resetHdcState();
+
+    // Called when the reset line is pulled down
+    void busReset() override { ZorroBoard::busReset(); changeHdcState(HdcState::UNDETECTED); }
     void changeHdcState(HdcState newState);
 
     

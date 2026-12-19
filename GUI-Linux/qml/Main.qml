@@ -361,8 +361,8 @@ ApplicationWindow {
         machine: machine
         focus: true
         anchors.centerIn: parent
-        width: stretch ? parent.width : Math.min(parent.width, parent.height * 4 / 3)
-        height: stretch ? parent.height : width * 3 / 4
+        width: stretch ? parent.width : Math.min(parent.width, parent.height * aspect)
+        height: stretch ? parent.height : width / aspect
         visible: machine.hasRom
         onExitFullscreenRequested: window.toggleFullscreen()
         onScreenshotSaved: (url) => { flash.start(333); notice.show("Screenshot saved as " + app.fileName(app.filePath(url))) }

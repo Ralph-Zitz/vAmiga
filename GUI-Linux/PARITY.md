@@ -75,11 +75,25 @@ The first MIDI device is selected by default. Unlike on macOS, the selection is 
 by name, and the devices are connected again after a reset. EXE and IMG files are not
 associated with vAmiga, because they usually belong to other programs on Linux.
 
-The core has been changed for MIDI only: `Core/Ports/AlsaMidi.*` provides the functions
+For MIDI, the core has been changed as follows: `Core/Ports/AlsaMidi.*` provides the functions
 of CoreMIDI that the core uses, and `SerialPortAPI` has got two functions to list and
 connect devices. The options `MIDI_DEVICE_OUT` and `MIDI_DEVICE_IN` cannot be used, as the
-core's MIDI component is not registered in class `Amiga`. This has been left as it is,
-because it would change the format of snapshots.
+core's MIDI component is not registered in class `Amiga`. This has been left as it is.
+
+## Beyond the macOS app: graphics cards
+- [~] Picasso II+ (Zorro II, 2 MB, Cirrus Logic GD5428), not yet tested with Picasso96
+- [x] All screen modes of the chip in 4 to 32 bits, converted and scaled by the GPU
+- [x] Automatic switching between the card and the native video, screenshots, snapshots
+- [ ] Virtual card for high resolutions
+
+The card lives in `Core/Components/Rtg`. Run-ahead has no effect on its picture.
+
+Other changes in the core:
+- The format of snapshots has changed. Snapshots of earlier versions and of the macOS app
+  are rejected, and the macOS app can't open new ones.
+- The RESET instruction of the CPU puts all expansion boards back into autoconfig state.
+  Before, they stayed in the memory map, which led to overlapping boards after a reboot.
+- Boards can be shut up by Kickstart if there is no room for them.
 
 ## Differences that will remain
 - SF Symbols are replaced, because Apple's license forbids their use on Linux.

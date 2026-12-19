@@ -14,6 +14,7 @@
 #include "Z3RamExpansion.h"
 #include "HdController.h"
 #include "DiagBoard.h"
+#include "RtgCard.h"
 
 namespace vamiga {
 
@@ -34,7 +35,7 @@ class ZorroManager final : public SubComponent {
 public:
 
     // Number of emulated Zorro slots
-    static constexpr isize slotCount = 7;
+    static constexpr isize slotCount = 9;
     
 private:
     
@@ -47,6 +48,8 @@ private:
         &hd2con,
         &hd3con,
         &diagBoard,
+        &rtgCard,
+        &rtgRegisters,
         nullptr
     };
     
@@ -77,6 +80,8 @@ private:
     
     template <class T>
     void serialize(T& worker) { } SERIALIZERS(serialize);
+
+    void _didReset(bool hard) override;
 
 public:
 

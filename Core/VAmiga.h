@@ -1866,6 +1866,52 @@ public:
 
 
 //
+// Components (Graphics card)
+//
+
+/// API of the graphics card.
+class RtgCardAPI : public API {
+
+    friend class VAmiga;
+
+    class RtgCard *rtgCard = nullptr;
+
+public:
+
+    /** @brief  Returns the component's current configuration.
+     */
+    const RtgCardConfig &getConfig() const;
+
+    /** @brief  Returns the component's current state.
+     *
+     *  getInfo() reads the live state on the calling thread. The result is only
+     *  consistent if the emulator is paused or suspended. getCachedInfo()
+     *  returns the snapshot the emulator thread has recorded most recently.
+     */
+    const RtgCardInfo &getInfo() const;
+    /// Returns the most recent state snapshot recorded by the emulator thread (see getInfo()).
+    const RtgCardInfo &getCachedInfo() const;
+
+    /** @brief  Checks whether the card drives the monitor
+     *
+     *  If the function returns false, the monitor displays the native video
+     *  signal. The function can be called at any time.
+     */
+    bool isActive() const;
+
+    /** @brief  Brings the picture of the card up to date
+     *
+     *  The function can be called while the emulator is running. It never stalls
+     *  the emulator thread and only transfers the rows that have changed.
+     *
+     *  @param  frame   The picture obtained by the previous call.
+     *  @return true if the picture has changed.
+     */
+    bool getFrame(RtgFrame &frame) const;
+};
+
+
+//
 // Ports (SerialPort)
 //
 
@@ -2503,6 +2549,9 @@ public:
     /// The real-time clock
     RTCAPI rtc;
     
+    /// Graphics card
+    RtgCardAPI rtgCard;
+
     // Ports
     /// Audio port
     AudioPortAPI audioPort;

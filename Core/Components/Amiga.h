@@ -144,6 +144,8 @@ public:
     RamExpansion ramExpansion = RamExpansion(*this);
     Z3RamExpansion z3RamExpansion = Z3RamExpansion(*this);
     DiagBoard diagBoard= DiagBoard(*this);
+    RtgCard rtgCard = RtgCard(*this);
+    RtgRegisters rtgRegisters = RtgRegisters(*this);
 
     // Other Peripherals
     Keyboard keyboard = Keyboard(*this);
@@ -265,6 +267,8 @@ public:
         CLONE(ramExpansion)
         CLONE(z3RamExpansion)
         CLONE(diagBoard)
+        CLONE(rtgCard)
+        CLONE(rtgRegisters)
         CLONE(ciaA)
         CLONE(ciaB)
         CLONE(mem)

@@ -1047,6 +1047,46 @@ ControlPortAPI::getCachedInfo() const
 
 
 //
+// Components (Graphics card)
+//
+
+const RtgCardConfig &
+RtgCardAPI::getConfig() const
+{
+    VAMIGA_PUBLIC
+    return rtgCard->getConfig();
+}
+
+const RtgCardInfo &
+RtgCardAPI::getInfo() const
+{
+    VAMIGA_PUBLIC
+    return rtgCard->info.current();
+}
+
+const RtgCardInfo &
+RtgCardAPI::getCachedInfo() const
+{
+    VAMIGA_PUBLIC
+    return rtgCard->info.backed();
+}
+
+bool
+RtgCardAPI::isActive() const
+{
+    VAMIGA_PUBLIC
+    return rtgCard->display.isActive();
+}
+
+bool
+RtgCardAPI::getFrame(RtgFrame &frame) const
+{
+    VAMIGA_PUBLIC
+    return rtgCard->display.fetch(frame);
+}
+
+
+//
 // Ports (SerialPort)
 //
 
@@ -2273,6 +2313,9 @@ VAmiga::VAmiga() {
     controlPort2.joystick.joystick = &emu->main.controlPort2.joystick;
     controlPort2.mouse.emu = emu;
     controlPort2.mouse.mouse = &emu->main.controlPort2.mouse;
+
+    rtgCard.emu = emu;
+    rtgCard.rtgCard = &emu->main.rtgCard;
 
     serialPort.emu = emu;
     serialPort.serialPort = &emu->main.serialPort;

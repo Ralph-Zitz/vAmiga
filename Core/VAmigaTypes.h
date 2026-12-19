@@ -32,6 +32,7 @@
 #include "Components/Motherboard/SuperDMAC/SuperDMACTypes.h"
 #include "Components/Paula/PaulaTypes.h"
 #include "Components/RTC/RTCTypes.h"
+#include "Components/Rtg/RtgTypes.h"
 #include "Components/Zorro/HdControllerTypes.h"
 #include "Components/Zorro/ZorroBoardTypes.h"
 

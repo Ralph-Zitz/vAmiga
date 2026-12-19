@@ -207,6 +207,7 @@ OptionParser::create(Opt opt, i64 arg)
         case Opt::AUD_ASR:                  return boolParser();
         case Opt::AUD_FASTPATH:             return boolParser();
 
+        case Opt::RTG_CARD:                 return enumParser.template operator()<RtgCardModelEnum,RtgCardModel>();
         case Opt::DIAG_BOARD:               return boolParser();
 
         case Opt::SRV_ENABLE:               return boolParser();

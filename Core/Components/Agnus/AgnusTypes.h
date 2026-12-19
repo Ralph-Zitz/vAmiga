@@ -114,6 +114,7 @@ enum EventSlot : long
     SLOT_HD1,                       // Hard drive Hd1
     SLOT_HD2,                       // Hard drive Hd2
     SLOT_HD3,                       // Hard drive Hd3
+    SLOT_RTG,                       // Graphics card
     SLOT_MSE1,                      // Port 1 mouse
     SLOT_MSE2,                      // Port 2 mouse
     SLOT_SNP,                       // Snapshots
@@ -178,6 +179,7 @@ struct EventSlotEnum : utl::Reflectable<EventSlotEnum, EventSlot>
             case SLOT_HD1:   return "HD1";
             case SLOT_HD2:   return "HD2";
             case SLOT_HD3:   return "HD3";
+            case SLOT_RTG:   return "RTG";
             case SLOT_MSE1:  return "MSE1";
             case SLOT_MSE2:  return "MSE2";
             case SLOT_SNP:   return "SNP";
@@ -228,6 +230,7 @@ struct EventSlotEnum : utl::Reflectable<EventSlotEnum, EventSlot>
             case SLOT_HD1:   return "Hard Drive Hd1";
             case SLOT_HD2:   return "Hard Drive Hd2";
             case SLOT_HD3:   return "Hard Drive Hd3";
+            case SLOT_RTG:   return "Graphics Card";
             case SLOT_MSE1:  return "Port 1 Mouse";
             case SLOT_MSE2:  return "Port 2 Mouse";
             case SLOT_SNP:   return "Snapshots";
@@ -489,6 +492,10 @@ enum EventID : u8
     BTR_TRIGGER         = 1,
     BTR_EVENT_COUNT,
     
+    // Graphics card
+    RTG_VBLANK          = 1,
+    RTG_EVENT_COUNT,
+
     // Alarm event slot
     ALA_TRIGGER         = 1,
     ALA_EVENT_COUNT,

@@ -50,4 +50,22 @@ SettingsPage {
             OptionCombo { machine: page.machine; option: "RTC.MODEL"; choices: [{ text: "None", value: 0 }, { text: "Oki", value: 1 }, { text: "Ricoh", value: 2 }]; enabled: !page.machine.powered }
         }
     }
+    GroupBox {
+        title: "Expansion"
+        Layout.fillWidth: true
+        GridLayout {
+            columns: 2
+            columnSpacing: 12
+            Label { text: "Graphics card:" }
+            OptionCombo { machine: page.machine; option: "RTG.CARD"; choices: [{ text: "None", value: 0 }, { text: "Picasso II+ (2 MB)", value: 1 }]; enabled: !page.machine.powered }
+            Label {
+                Layout.columnSpan: 2
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                opacity: 0.7
+                visible: page.machine.cardConflict
+                text: "There is no room for the card. It shares an address range with Fast RAM, which must not exceed 4 MB."
+            }
+        }
+    }
 }

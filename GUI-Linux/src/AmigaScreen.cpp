@@ -15,6 +15,7 @@
 #include "PointerLock.h"
 #include "Mice.h"
 #include "Preferences.h"
+#include "RtgPicture.h"
 #include <algorithm>
 #include <numeric>
 
@@ -23,6 +24,9 @@
  * Like in the macOS app, the long frame and the short frame are kept in two
  * textures. A chain of compute shaders merges them into a picture with four
  * times as many lines and applies the effects. The result is then drawn.
+ *
+ * If a graphics card drives the monitor, its picture is shown instead. The effects
+ * imitate an old TV set, so they are not applied to it.
  */
 class DisplayRenderer : public QQuickRhiItemRenderer {
 
@@ -59,6 +63,9 @@ class DisplayRenderer : public QQuickRhiItemRenderer {
     Effects effects;
     EffectChain chain;
     EffectChain::Merge merge;
+    RtgPicture rtgPicture;
+    bool rtg = false;                       // The graphics card drives the monitor
+    QSize rtgSize;                          // What the GUI thread has been told
     bool rebuild = true;                    // The effects have changed
     bool paused = false;
     int flickerCount = 0;                   // Redraws with the flicker effect
@@ -124,6 +131,7 @@ private:
         // All of the old resources are gone
         chain = EffectChain();
         buildEffects();
+        rtgPicture.build(rhi, renderTarget());
 
         screenPipeline.reset(rhi->newGraphicsPipeline());
         screenPipeline->setTopology(QRhiGraphicsPipeline::TriangleStrip);
@@ -187,7 +195,10 @@ private:
         if (const auto request = screen->takeTextureRequest()) requested = request;
         receiver = screen;
         source = machine ? machine->frameSource() : nullptr;
-        emu = machine ? machine->core() : nullptr;
+        if (const auto core = machine ? machine->core() : nullptr; emu != core) {
+            emu = core;
+            rtgPicture.build(rhi, renderTarget());
+        }
         textureRect = machine ? machine->property("textureRect").toRectF() : QRectF();
         paused = machine && machine->paused();
         if (effects != screen->effects()) {
@@ -200,13 +211,22 @@ private:
 
     void render(QRhiCommandBuffer *cb) override
     {
-        QRhiResourceUpdateBatch *updates = nullptr;
         bool fresh = false;
         long gap = 0;
 
         if (rebuild) buildEffects();
 
+        if (const bool active = emu && emu->rtgCard.isActive(); rtg != active) {
+            rtg = active;
+            configured = false;
+        }
+
+        // The native picture sets the pace of the emulator, even if it isn't shown
         if (source) fresh = source->next([&](const Frame &frame) {
+
+            gap = lastFrame < 0 ? 0 : frame.nr - lastFrame - 1;
+            lastFrame = frame.nr;
+            if (rtg) return;
 
             /* Hand the frame over to the GPU. The pixels are not copied into the
              * batch, so it must be submitted before this function returns.
@@ -218,10 +238,42 @@ private:
 
             merge.weave = frame.lof != frame.prevlof;
             merge.current = frame.lof ? 0 : 1;
-
-            gap = lastFrame < 0 ? 0 : frame.nr - lastFrame - 1;
-            lastFrame = frame.nr;
         });
+        if (rtg) renderCard(cb); else renderNative(cb, fresh);
+        reportPicture();
+
+        if (requested) readTexture(cb, std::exchange(requested, AmigaScreen::None));
+        measure(cb, fresh, gap);
+
+        /* Keep going with the next VSYNC. If the machine is paused, stop after some
+         * redraws (which are needed to complete a screenshot). The next call of
+         * synchronize() starts over.
+         */
+        idleFrames = fresh ? 0 : idleFrames + 1;
+        if (idleFrames < 30 || (source && source->isActive())) update();
+    }
+
+    void renderCard(QRhiCommandBuffer *cb)
+    {
+        if (!rtgPicture.update(cb, *emu) && configured) return;
+        rtgPicture.draw(cb, renderTarget(), paused);
+        configured = true;
+    }
+
+    // Tells the GUI about the size of the picture, because it determines the aspect ratio
+    void reportPicture()
+    {
+        const QSize size = rtg ? rtgPicture.squareSize() : QSize();
+        if (size == rtgSize) return;
+        rtgSize = size;
+        QMetaObject::invokeMethod(qApp, [screen = receiver, size] {
+            if (screen) screen->setCardPicture(size);
+        }, Qt::QueuedConnection);
+    }
+
+    void renderNative(QRhiCommandBuffer *cb, bool fresh)
+    {
+        QRhiResourceUpdateBatch *updates = nullptr;
 
         /* Darken the two fields of an interlaced picture in turns. Like in the macOS
          * app, this happens at the pace of the monitor. The picture stands still in
@@ -259,15 +311,6 @@ private:
             cb->draw(4);
             cb->endPass();
         }
-        if (requested) readTexture(cb, std::exchange(requested, AmigaScreen::None));
-        measure(cb, fresh, gap);
-
-        /* Keep going with the next VSYNC. If the machine is paused, stop after some
-         * redraws (which are needed to complete a screenshot). The next call of
-         * synchronize() starts over.
-         */
-        idleFrames = fresh ? 0 : idleFrames + 1;
-        if (idleFrames < 30 || (source && source->isActive())) update();
     }
 
     void upload(QRhiResourceUpdateBatch *batch, QRhiTexture *target, const std::uint32_t *texels)
@@ -313,17 +356,23 @@ private:
         /* The result arrives some frames later. Don't wait for the next call
          * of synchronize() to deliver it, because this may take forever.
          */
-        readback.completed = [this] {
+        auto *texture = rtg ? rtgPicture.texture() : kind == AmigaScreen::Upscaled ? chain.upscaled() : chain.merged();
+        if (!texture) return;
+
+        // Pictures of the graphics card are saved with square pixels
+        const QSize square = rtg ? rtgPicture.squareSize() : QSize();
+        readback.completed = [this, square] {
             const auto size = readback.pixelSize;
-            const QImage image = QImage(reinterpret_cast<const uchar *>(readback.data.constData()),
-                                        size.width(), size.height(), QImage::Format_RGBX8888).copy();
+            QImage image = QImage(reinterpret_cast<const uchar *>(readback.data.constData()),
+                                  size.width(), size.height(), QImage::Format_RGBX8888).copy();
+            if (!square.isEmpty() && square != size) image = image.scaled(square);
             readback.data.clear();
-            QMetaObject::invokeMethod(qApp, [screen = receiver, image] {
-                if (screen) screen->textureReceived(image);
+            QMetaObject::invokeMethod(qApp, [screen = receiver, image, card = !square.isEmpty()] {
+                if (screen) screen->textureReceived(image, card);
             }, Qt::QueuedConnection);
         };
         auto *batch = rhi->nextResourceUpdateBatch();
-        batch->readBackTexture(QRhiReadbackDescription(kind == AmigaScreen::Upscaled ? chain.upscaled() : chain.merged()), &readback);
+        batch->readBackTexture(QRhiReadbackDescription(texture), &readback);
         cb->resourceUpdate(batch);
     }
 
@@ -354,13 +403,14 @@ AmigaScreen::AmigaScreen(QQuickItem *parent) : QQuickRhiItem(parent)
 
         if (!m_machine || !mouseGrabbed() || width() <= 0 || height() <= 0) return;
 
-        // Make the speed independent of the window size
-        if (m_machine->moveMouse(dx * 800.0 / width(), dy * 600.0 / height())) mouseShaken();
+        const QPointF delta = scaledMovement(dx, dy);
+        if (m_machine->moveMouse(delta.x(), delta.y())) mouseShaken();
     });
     connect(&Mice::instance(), &Mice::moved, this, [this](int slot, qreal dx, qreal dy) {
 
         if (!m_machine || !mouseGrabbed() || width() <= 0 || height() <= 0) return;
-        if (m_machine->moveMouse(dx * 800.0 / width(), dy * 600.0 / height(), slot)) mouseShaken();
+        const QPointF delta = scaledMovement(dx, dy);
+        if (m_machine->moveMouse(delta.x(), delta.y(), slot)) mouseShaken();
     });
     connect(&Mice::instance(), &Mice::button, this, [this](int slot, Qt::MouseButton button, bool down) {
         if (m_machine && mouseGrabbed()) m_machine->mouseButton(button, down, slot);
@@ -427,6 +477,28 @@ QQuickRhiItemRenderer *
 AmigaScreen::createRenderer()
 {
     return new DisplayRenderer(stats);
+}
+
+void
+AmigaScreen::setCardPicture(const QSize &size)
+{
+    if (m_cardPicture == size) return;
+    m_cardPicture = size;
+    Q_EMIT cardPictureChanged();
+}
+
+double
+AmigaScreen::aspect() const
+{
+    return m_cardPicture.isEmpty() ? 4.0 / 3.0 : double(m_cardPicture.width()) / m_cardPicture.height();
+}
+
+// Makes the speed of the mouse independent of the window size
+QPointF
+AmigaScreen::scaledMovement(qreal dx, qreal dy) const
+{
+    const QSizeF area = m_cardPicture.isEmpty() ? QSizeF(800, 600) : QSizeF(m_cardPicture);
+    return { dx * area.width() / width(), dy * area.height() / height() };
 }
 
 void
@@ -532,7 +604,7 @@ AmigaScreen::takeScreenshot()
 }
 
 void
-AmigaScreen::textureReceived(const QImage &image)
+AmigaScreen::textureReceived(const QImage &image, bool card)
 {
     const auto &prefs = Preferences::instance();
     const int cutout = prefs.number("Cap.ScreenshotCutout");
@@ -545,7 +617,7 @@ AmigaScreen::textureReceived(const QImage &image)
             .boundedTo(image.size()).expandedTo({ 1, 1 });
         area = QRect(QPoint((image.width() - size.width()) / 2, (image.height() - size.height()) / 2), size);
 
-    } else if (m_machine) {
+    } else if (m_machine && !card) {
 
         const QRectF r = m_machine->cutout(cutout);
         area = QRectF(r.x() * image.width(), r.y() * image.height(),

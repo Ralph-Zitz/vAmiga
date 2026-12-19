@@ -1,0 +1,69 @@
+#version 440
+
+// Converts the raw video memory of the graphics card and adds the mouse pointer.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform sampler2D pixels;
+layout(binding = 1) uniform sampler2D palette;
+layout(binding = 2) uniform sampler2D cursorImage;
+layout(binding = 3, rgba8) uniform writeonly image2D result;
+layout(std140, binding = 4) uniform Uniforms {
+    ivec2 size;
+    int format;             // See RtgFormat in RtgTypes.h
+    int repeat;             // Number of lines showing the same row
+    ivec2 cursor;
+    int cursorSize;         // 0 = invisible
+    int invert;
+    vec4 color[3];
+};
+
+int byteAt(int x, int y) { return int(texelFetch(pixels, ivec2(x, y), 0).r * 255.0 + 0.5); }
+vec3 clut(int index) { return texelFetch(palette, ivec2(index, 0), 0).rgb; }
+
+vec3 decode(int x, int y)
+{
+    if (format == 1) {
+
+        // Four bitplanes
+        int index = 0;
+        for (int plane = 0; plane < 4; plane++) {
+            index |= ((byteAt((x >> 3) * 4 + plane, y) >> (7 - (x & 7))) & 1) << plane;
+        }
+        return clut(index);
+    }
+    if (format == 2) return clut(byteAt(x, y));
+
+    if (format <= 6) {
+
+        // 15 or 16 bits, little endian or big endian
+        ivec2 raw = ivec2(texelFetch(pixels, ivec2(x, y), 0).rg * 255.0 + 0.5);
+        int value = format <= 4 ? raw.x | raw.y << 8 : raw.y | raw.x << 8;
+        bool rgb15 = format == 3 || format == 5;
+        if (rgb15) return vec3(value >> 10 & 31, value >> 5 & 31, value & 31) / 31.0;
+        return vec3(value >> 11 & 31, value >> 5 & 63, value & 31) / vec3(31.0, 63.0, 31.0);
+    }
+    if (format <= 8) {
+
+        vec3 raw = vec3(byteAt(3 * x, y), byteAt(3 * x + 1, y), byteAt(3 * x + 2, y)) / 255.0;
+        return format == 7 ? raw.bgr : raw;
+    }
+    vec4 raw = texelFetch(pixels, ivec2(x, y), 0);
+    return format == 9 ? raw.bgr : raw.gba;
+}
+
+void main()
+{
+    ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pos, size))) return;
+
+    vec3 rgb = decode(pos.x, pos.y / repeat);
+
+    ivec2 dot = pos - cursor;
+    if (all(greaterThanEqual(dot, ivec2(0))) && all(lessThan(dot, ivec2(cursorSize)))) {
+        int value = int(texelFetch(cursorImage, dot, 0).r * 255.0 + 0.5);
+        if (value == 1 && invert != 0) rgb = 1.0 - rgb;
+        else if (value > 0) rgb = color[value - 1].rgb;
+    }
+    imageStore(result, pos, vec4(rgb, 1.0));
+}

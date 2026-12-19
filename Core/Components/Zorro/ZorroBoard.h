@@ -162,6 +162,13 @@ private:
     
     // Called when the board is supposed to shut up by software
     virtual void shutup();
+
+protected:
+
+    // Called when the reset line is pulled down
+    virtual void busReset();
+
+private:
     
     // Updates the current memory map
     virtual void updateMemSrcTables() { };

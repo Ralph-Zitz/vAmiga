@@ -207,6 +207,13 @@ ZorroBoard::pokeACF8(u32 addr, u8 value)
             
             baseAddr |= (value & 0xF0) << 12;
             return;
+
+        case 0x4C: // ec_Shutup (Kickstart was unable to find a free address range)
+
+            logmsg(LOG_ACF, "Device shut up\n");
+            baseAddr = 0;
+            shutup();
+            return;
     }
 }
 
@@ -244,6 +251,13 @@ void
 ZorroBoard::shutup()
 {
     state = BoardState::SHUTUP;
+}
+
+void
+ZorroBoard::busReset()
+{
+    state = BoardState::AUTOCONF;
+    baseAddr = 0;
 }
 
 }

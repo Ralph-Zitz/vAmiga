@@ -57,6 +57,7 @@ set(SOURCES
   src/Mice.h             src/Mice.cpp
   src/PointerLock.h      src/PointerLock.cpp
   src/Preferences.h      src/Preferences.cpp
+  src/RtgPicture.h       src/RtgPicture.cpp
   src/KeyMap.h           src/KeyMap.cpp
   src/MemoryModel.h      src/MemoryModel.cpp
   src/Inspector.h        src/Inspector.cpp      src/RowModel.h
@@ -99,7 +100,7 @@ endfunction()
 add_images(vamiga)
 
 set(SHADERS shaders/merge.comp shaders/epx.comp shaders/xbr.comp shaders/blur.comp shaders/scanlines.comp
-            shaders/screen.vert shaders/screen.frag)
+            shaders/screen.vert shaders/screen.frag shaders/rtg.comp shaders/rtg.frag)
 qt_add_shaders(vamiga "shaders" PREFIX "/" FILES ${SHADERS} GLSL "310es,430")
 
 # Free ROMs, sounds, and the gamepad database, shared with the macOS app

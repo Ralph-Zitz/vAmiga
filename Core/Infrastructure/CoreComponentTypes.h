@@ -56,6 +56,7 @@ enum class Class : long
     RegressionTester,
     RemoteManager,
     RetroShell,
+    RtgCard,
     Sequencer,
     StateMachine,
     SuperDMAC,

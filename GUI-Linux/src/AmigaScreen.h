@@ -37,6 +37,8 @@ class AmigaScreen : public QQuickRhiItem {
     Q_PROPERTY(Machine *machine READ machine WRITE setMachine NOTIFY machineChanged)
     Q_PROPERTY(QString gpu MEMBER gpu NOTIFY gpuChanged)
     Q_PROPERTY(bool softwareRendering MEMBER softwareRendering NOTIFY gpuChanged)
+    Q_PROPERTY(double aspect READ aspect NOTIFY cardPictureChanged)
+    Q_PROPERTY(QSize cardPicture READ cardPicture NOTIFY cardPictureChanged)
     Q_PROPERTY(bool mouseGrabbed READ mouseGrabbed NOTIFY mouseGrabbedChanged)
 
 public:
@@ -65,10 +67,17 @@ public:
 
     // Interface for the renderer: the emulator texture is read back on request
     Source takeTextureRequest() { return std::exchange(requestedTexture, None); }
-    void textureReceived(const QImage &image);
+    void textureReceived(const QImage &image, bool card);
 
     // The effects to apply
     const Effects &effects() const { return m_effects; }
+
+    // Size of the picture of the graphics card. Empty if the native video is shown
+    QSize cardPicture() const { return m_cardPicture; }
+    void setCardPicture(const QSize &size);
+
+    // Aspect ratio of the picture
+    double aspect() const;
 
     // Called by the renderer when the graphics device is known
     void setGpu(const QString &name, bool software);
@@ -82,6 +91,7 @@ Q_SIGNALS:
 
     void machineChanged();
     void gpuChanged();
+    void cardPictureChanged();
     void mouseGrabbedChanged();
     void exitFullscreenRequested();
     void screenshotSaved(const QUrl &url);
@@ -107,12 +117,14 @@ private:
     bool softwareRendering = false;
     Source requestedTexture = None;
     Effects m_effects;
+    QSize m_cardPicture;
     QTimer idleTimer;                   // Hides the mouse cursor in full screen
     QElapsedTimer fpsClock;
     qint64 lastFrames = 0;
 
     void saveScreenshot(const QImage &image);
     void cursorMoved();
+    QPointF scaledMovement(qreal dx, qreal dy) const;
     void updateEffects();
     void captureMice();
     bool capturing = false;

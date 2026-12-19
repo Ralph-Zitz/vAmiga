@@ -26,7 +26,8 @@ pageOptions(const QString &page)
         { "hardware", {
             { Opt::AMIGA_VIDEO_FORMAT, {} }, { Opt::CPU_REVISION, {} }, { Opt::CPU_COPROCESSOR, {} },
             { Opt::CPU_OVERCLOCKING, {} }, { Opt::AGNUS_REVISION, {} }, { Opt::DENISE_REVISION, {} },
-            { Opt::CIA_REVISION, ports }, { Opt::MOBO_MODEL, {} }, { Opt::RTC_MODEL, {} } } },
+            { Opt::CIA_REVISION, ports }, { Opt::MOBO_MODEL, {} }, { Opt::RTC_MODEL, {} },
+            { Opt::RTG_CARD, {} } } },
 
         { "memory", {
             { Opt::MEM_CHIP_RAM, {} }, { Opt::MEM_SLOW_RAM, {} }, { Opt::MEM_FAST_RAM, {} },
@@ -358,6 +359,10 @@ Machine::describeModel(QSet<int> &warnings) const
                                      { Opt::MEM_MOBO_RAM, "Motherboard RAM" }, { Opt::MEM_Z3_RAM, "Zorro III RAM" } }) {
         if (value(opt) > 0) result << QString("%1 %2").arg(memorySize(value(opt)), name);
     }
+    if (RtgCardModel(value(Opt::RTG_CARD)) == RtgCardModel::PICASSO2P) {
+        if (cardConflict()) warnings.insert(int(result.size()));
+        result << (cardConflict() ? "Picasso II+ graphics card (no room, reduce Fast RAM to 4 MB)" : "Picasso II+ graphics card");
+    }
 
     for (const auto &[type, name] : { std::pair(FloppyDriveType::DD_35, "3.5″ floppy drive"),
                                       { FloppyDriveType::HD_35, "3.5″ HD floppy drive" },
@@ -375,6 +380,13 @@ Machine::describeModel(QSet<int> &warnings) const
     result << (pal ? "PAL video (50 Hz)" : "NTSC video (60 Hz)");
     if (value(Opt::MON_FLICKER_FIXER)) result << "Flicker fixer";
     return result;
+}
+
+// The card and the Fast RAM have to share the address space of Zorro II
+bool
+Machine::cardConflict() const
+{
+    return RtgCardModel(emu->get(Opt::RTG_CARD)) == RtgCardModel::PICASSO2P && emu->get(Opt::MEM_FAST_RAM) > 4096;
 }
 
 QStringList

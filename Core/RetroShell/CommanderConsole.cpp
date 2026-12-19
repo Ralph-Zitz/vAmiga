@@ -485,6 +485,13 @@ Console::initCommanderCommands(RSCommand &root)
     //
 
     cmd = registerComponent(motherboard);
+
+
+    //
+    // Components (Graphics card)
+    //
+
+    cmd = registerComponent(rtgCard);
     
     
     //

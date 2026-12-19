@@ -35,6 +35,22 @@ ZorroManager::_dump(Category category, std::ostream &os) const
     }
 }
 
+void
+ZorroManager::_didReset(bool hard)
+{
+    // After a hard reset, all boards initialize themselves
+    if (hard) return;
+
+    /* The RESET instruction of the CPU pulls down the reset line of the Zorro
+     * bus. All boards disappear from the memory map and wait for Kickstart to
+     * configure them again.
+     */
+    for (isize i = 0; slots[i]; i++) {
+        if (slots[i]->pluggedIn()) slots[i]->busReset();
+    }
+    mem.updateMemSrcTables();
+}
+
 ZorroBoard *
 ZorroManager::getBoard(isize i) const
 {

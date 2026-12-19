@@ -23,6 +23,7 @@ of games or demos make the recorded runs more realistic.
 
 Run the tests with `cmake --build GUI-Linux/build --target guitest uitest` followed by
 `ctest --test-dir GUI-Linux/build -R 'GuiTest|UiTest'`. No window is opened.
+Tests that need the GPU are skipped then. Run `GUI-Linux/build/uitest` directly to include them.
 
 ## Installing
 
@@ -76,6 +77,16 @@ This requires access to `/dev/input`:
 Log in again afterwards. Note that this allows all of your programs to read the
 keyboard and the mouse.
 
+## Graphics card
+
+A Picasso II+ can be plugged in while the Amiga is switched off (Settings, Hardware). It
+needs a driver, such as Picasso96, and Kickstart 2.0 or later. The window shows the picture
+of the card as soon as the Amiga switches over to it. The size of the picture is limited
+by the 2 MB of the card, e.g. 1600 x 1200 pixels in 256 colors.
+
+The card shares an address range with Fast RAM, which must not exceed 4 MB. The bundled
+AROS ROM places the card incorrectly if there are more than 2 MB.
+
 ## MIDI
 
 Select MIDI as the device of the serial port (Settings, Peripherals), and choose the
@@ -107,3 +118,5 @@ Release builds are optimized across all files, which takes a while. Use
 ## License
 
 GPL-3.0-or-later, like the macOS app. The core keeps its own license (MPL-2.0).
+The emulation of the Cirrus Logic chip (`Core/Components/Rtg/CirrusVGA.*`) is derived from
+QEMU and WinUAE code under the MIT license.

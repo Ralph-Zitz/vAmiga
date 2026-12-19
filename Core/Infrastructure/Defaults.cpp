@@ -223,6 +223,7 @@ Defaults::fallbacks()
     registerDefault(Opt::AUD_ASR,                    true);
     registerDefault(Opt::AUD_FASTPATH,               true);
 
+    registerDefault(Opt::RTG_CARD,                  (i64)RtgCardModel::NONE);
     registerDefault(Opt::DIAG_BOARD,                 false);
 
     registerDefaults(Opt::SRV_ENABLE,                false,                  { (i64)ServerType::RSH });

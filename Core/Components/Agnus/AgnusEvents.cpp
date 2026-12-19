@@ -932,6 +932,9 @@ Agnus::serviceINSEvent()
     if (mask & 1LL << long(Class::Paula)) {
         paula.info.record();
     }
+    if (mask & 1LL << long(Class::RtgCard)) {
+        rtgCard.info.record();
+    }
     if (mask & 1LL << long(Class::UART)) {
         uart.info.record();
     }

@@ -19,6 +19,11 @@ namespace vamiga {
 void
 Thumbnail::take(Amiga &amiga, isize dx, isize dy)
 {
+    timestamp = time(nullptr);
+
+    // Show the picture of the graphics card if it drives the monitor
+    if (amiga.rtgCard.isActive() && amiga.rtgCard.drawThumbnail(*this)) return;
+
     isize xStart = 4 * HBLANK_CNT;
     isize xEnd = 4 * PAL::HPOS_CNT;
     isize yStart = amiga.agnus.isPAL() ? PAL::VBLANK_CNT : NTSC::VBLANK_CNT;
@@ -38,8 +43,6 @@ Thumbnail::take(Amiga &amiga, isize dx, isize dy)
         source += dy * HPIXELS;
         target += width;
     }
-
-    timestamp = time(nullptr);
 }
 
 bool

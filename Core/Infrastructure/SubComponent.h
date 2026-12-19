@@ -60,6 +60,8 @@ public:
     class RetroShell &rshShell;
     class RetroShell &rpcShell;
     class RTC &rtc;
+    class RtgCard &rtgCard;
+    class RtgRegisters &rtgRegisters;
     class SerialPort &serialPort;
     class FatGary &fatGary;
     class Gayle &gayle;

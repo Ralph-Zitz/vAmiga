@@ -235,6 +235,7 @@ enum class Opt : long
     AUD_FASTPATH,           ///< Boost performance
     
     // Expansion boards
+    RTG_CARD,               ///< Graphics card
     DIAG_BOARD,             ///< Diagnose board
     
     // Remote servers
@@ -438,6 +439,7 @@ struct OptEnum : utl::Reflectable<OptEnum, Opt>
             case Opt::AUD_ASR:                  return "AUD.ASR";
             case Opt::AUD_FASTPATH:             return "AUD.FASTPATH";
                 
+            case Opt::RTG_CARD:                 return "RTG.CARD";
             case Opt::DIAG_BOARD:               return "DIAG_BOARD";
                 
             case Opt::SRV_ENABLE:               return "SRV.ENABLE";
@@ -636,6 +638,7 @@ struct OptEnum : utl::Reflectable<OptEnum, Opt>
             case Opt::AUD_ASR:                  return "Adaptive Sample Rate";
             case Opt::AUD_FASTPATH:             return "Boost performance";
                 
+            case Opt::RTG_CARD:                 return "Graphics card";
             case Opt::DIAG_BOARD:               return "Diagnose board";
                 
             case Opt::SRV_ENABLE:               return "Server enable status";

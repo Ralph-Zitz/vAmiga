@@ -478,6 +478,16 @@ Agnus::eventName(EventSlot slot, EventID id)
             }
             break;
 
+        case SLOT_RTG:
+
+            switch (id) {
+
+                case EVENT_NONE:    return "none";
+                case RTG_VBLANK:    return "RTG_VBLANK";
+                default:            return "*** INVALID ***";
+            }
+            break;
+
         case SLOT_MSE1:
         case SLOT_MSE2:
             

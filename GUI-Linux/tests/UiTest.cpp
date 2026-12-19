@@ -13,6 +13,8 @@
 #include "VAmiga.h"
 #include "AmigaScreen.h"
 #include "App.h"
+#include "RtgPicture.h"
+#include <QOffscreenSurface>
 
 using namespace vamiga;
 
@@ -285,6 +287,197 @@ private Q_SLOTS:
         QTest::keyClick(window, Qt::Key_3, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_COMPARE(app->screenshots().size(), 4);
         QCOMPARE(QImage(QUrl(app->screenshots().last()).toLocalFile()).size(), QSize(320, 200));
+    }
+
+    // Compares the output of the GPU with the expected colors in all formats
+    void cardFormats()
+    {
+        QRhiGles2InitParams params;
+        params.format.setVersion(4, 3);
+        params.format.setProfile(QSurfaceFormat::CoreProfile);
+        const std::unique_ptr<QOffscreenSurface> surface(QRhiGles2InitParams::newFallbackSurface(params.format));
+        params.fallbackSurface = surface.get();
+        const std::unique_ptr<QRhi> rhi(QRhi::create(QRhi::OpenGLES2, &params));
+        if (!rhi || !rhi->isFeatureSupported(QRhi::Compute)) QSKIP("OpenGL 4.3 is not available");
+        QVERIFY(rhi);
+
+        const std::unique_ptr<QRhiTexture> texture(rhi->newTexture(QRhiTexture::RGBA8, { 333, 222 }, 1,
+                                                                   QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
+        QVERIFY(texture->create());
+        const std::unique_ptr<QRhiTextureRenderTarget> target(rhi->newTextureRenderTarget({ texture.get() }));
+        const std::unique_ptr<QRhiRenderPassDescriptor> pass(target->newCompatibleRenderPassDescriptor());
+        target->setRenderPassDescriptor(pass.get());
+        QVERIFY(target->create());
+
+        RtgPicture picture;
+        picture.build(rhi.get(), target.get());
+
+        for (long format = long(RtgFormat::PLANAR4); format <= RtgFormatEnum::maxVal; format++) {
+
+            RtgFrame frame;
+            frame.nr = 1;
+            frame.mode.width = 136;
+            frame.mode.height = 100;
+            frame.mode.repeat = 2;
+            frame.mode.format = RtgFormat(format);
+            frame.rowBytes = rtgBytes(frame.mode.format, frame.mode.width);
+            frame.data.resize(size_t(frame.rowBytes * frame.mode.rows()));
+            for (size_t i = 0; i < frame.data.size(); i++) frame.data[i] = u8(i * 2654435761u >> 13);
+            for (u32 i = 0; i < 256; i++) frame.palette[i] = 0xFF000000 | (i * 40503u & 0xFFFFFF);
+
+            // The rows are passed on in two parts
+            frame.changes = { { 0, 20 }, { 20, 30 } };
+
+            // The mouse pointer sticks out of the picture on the right
+            frame.cursor.visible = true;
+            frame.cursor.x = 120;
+            frame.cursor.y = 33;
+            frame.cursor.size = 32;
+            frame.cursor.invert = true;
+            frame.cursor.color = { 0, 0xFF112233, 0xFFAABBCC };
+            for (size_t i = 0; i < 4096; i++) frame.cursor.pixels[i] = u8((i % 64 + i / 64) % 4);
+
+            QRhiCommandBuffer *cb = nullptr;
+            QRhiReadbackResult result;
+            QCOMPARE(rhi->beginOffscreenFrame(&cb), QRhi::FrameOpSuccess);
+            picture.convert(cb, frame);
+            auto *batch = rhi->nextResourceUpdateBatch();
+            batch->readBackTexture(QRhiReadbackDescription(picture.texture()), &result);
+            cb->resourceUpdate(batch);
+            picture.draw(cb, target.get(), false);
+            rhi->endOffscreenFrame();
+            QCOMPARE(result.pixelSize, QSize(136, 100));
+            QCOMPARE(picture.squareSize(), QSize(272, 100));
+
+            for (int y = 0; y < 100; y++) {
+                for (int x = 0; x < 136; x++) {
+
+                    const u8 *row = frame.data.data() + y / 2 * frame.rowBytes;
+                    const auto rgb = [](int r, int g, int b) { return std::array<double, 3> { double(r), double(g), double(b) }; };
+                    const auto entry = [&](u32 c) { return rgb(int(c & 255), int(c >> 8 & 255), int(c >> 16 & 255)); };
+                    const auto bits = [&](int v, int r, int g) {
+                        return std::array<double, 3> { (v >> r & 31) * 255 / 31.0, (v >> 5 & ((1 << g) - 1)) * 255.0 / ((1 << g) - 1), (v & 31) * 255 / 31.0 };
+                    };
+                    const int le = row[2 * x] | row[2 * x + 1] << 8, be = row[2 * x] << 8 | row[2 * x + 1];
+                    std::array<double, 3> color;
+                    switch (frame.mode.format) {
+                        case RtgFormat::PLANAR4: {
+                            u32 index = 0;
+                            for (int i = 0; i < 4; i++) index |= u32(row[x / 8 * 4 + i] >> (7 - x % 8) & 1) << i;
+                            color = entry(frame.palette[index]);
+                            break;
+                        }
+                        case RtgFormat::CLUT8:    color = entry(frame.palette[row[x]]); break;
+                        case RtgFormat::RGB15_LE: color = bits(le, 10, 5); break;
+                        case RtgFormat::RGB16_LE: color = bits(le, 11, 6); break;
+                        case RtgFormat::RGB15_BE: color = bits(be, 10, 5); break;
+                        case RtgFormat::RGB16_BE: color = bits(be, 11, 6); break;
+                        case RtgFormat::BGR24:    color = rgb(row[3 * x + 2], row[3 * x + 1], row[3 * x]); break;
+                        case RtgFormat::RGB24:    color = rgb(row[3 * x], row[3 * x + 1], row[3 * x + 2]); break;
+                        case RtgFormat::BGRA32:   color = rgb(row[4 * x + 2], row[4 * x + 1], row[4 * x]); break;
+                        default:                  color = rgb(row[4 * x + 1], row[4 * x + 2], row[4 * x + 3]); break;
+                    }
+                    if (x >= 120 && y >= 33 && y < 65) {
+                        const int value = (x - 120 + y - 33) % 4;
+                        if (value == 1) for (auto &c : color) c = 255 - c;
+                        if (value > 1) color = entry(frame.cursor.color[size_t(value - 1)]);
+                    }
+                    for (int c = 0; c < 3; c++) {
+                        const double value = u8(result.data[(y * 136 + x) * 4 + c]);
+                        if (std::abs(value - color[size_t(c)]) > 1.01) {
+                            QFAIL(qPrintable(QString("Format %1, pixel (%2,%3), channel %4: %5 instead of %6")
+                                             .arg(format).arg(x).arg(y).arg(c).arg(value).arg(color[size_t(c)])));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Lets the Picasso II+ draw a picture
+    void graphicsCard()
+    {
+        if (QGuiApplication::platformName() == "offscreen") QSKIP("Needs a graphics card");
+
+        auto *screen = window->findChild<AmigaScreen *>();
+        auto *core = machine->core().get();
+
+        machine->powerOff();
+        QTRY_VERIFY(!machine->powered());
+        machine->setOption("MEM.FAST_RAM", 8192);
+        machine->setOption("RTG.CARD", 1);
+        QTRY_VERIFY(machine->property("cardConflict").toBool());
+        machine->setOption("MEM.FAST_RAM", 4096);
+        QTRY_VERIFY(!machine->property("cardConflict").toBool());
+
+        // With 4 MB, AROS places the card on top of the Fast RAM, where it is out of reach
+        machine->setOption("MEM.FAST_RAM", 2048);
+        machine->togglePower();
+        machine->setOption("AMIGA.WARP_MODE", 2);
+        QTRY_VERIFY_WITH_TIMEOUT(core->amiga.getInfo().frame > 1000, 60000);
+        machine->setOption("AMIGA.WARP_MODE", 1);
+
+        const auto info = core->rtgCard.getCachedInfo();
+        QVERIFY(info.mapped && !info.active);
+        QVERIFY(std::abs(screen->aspect() - 4.0 / 3.0) < 0.001);
+
+        core->retroShell.press("debugger\n");
+        const auto write = [&](char size, u32 addr, u32 value) {
+            core->retroShell.press(QString("w.%1 $%2 $%3\n").arg(size).arg(value, 0, 16).arg(addr, 0, 16).toStdString());
+        };
+        const auto port = [&](u32 nr, u32 value) { write('b', info.regAddr + (nr & 1 ? (nr ^ 1) + 0x1000 : nr), value); };
+        const auto reg = [&](u32 nr, u32 index, u32 value) { port(nr, index); port(nr + 1, value); };
+
+        // 1280 x 720 pixels, 256 colors
+        port(0x3C2, 0x2F);
+        for (const auto &[index, value] : { std::pair(6, 0x12), { 15, 0x98 }, { 7, 1 }, { 14, 0x65 }, { 30, 0x3B } }) reg(0x3C4, u32(index), u32(value));
+        for (const auto &[index, value] : { std::pair(0x11, 0), { 0, 200 }, { 1, 159 }, { 6, 0xF0 }, { 7, 0xF0 }, { 9, 0x60 },
+                                            { 0x10, 0xD8 }, { 0x12, 719 & 255 }, { 0x13, 160 }, { 0x17, 0xE3 }, { 0x18, 0xFF } }) {
+            reg(0x3D4, u32(index), u32(value));
+        }
+        reg(0x3CE, 6, 5);
+        reg(0x3CE, 5, 0x40);
+        port(0x3C8, 0);
+        for (const u32 value : { 0, 0, 63, 63, 0, 0, 0, 63, 0 }) port(0x3C9, value);
+        for (u32 y = 0; y < 8; y++) {
+            for (u32 x = 0; x < 8; x += 4) write('l', info.memAddr + (100 + y) * 1280 + 200 + x, 0x01020102);
+        }
+        write('b', info.regAddr + 0xA000, 0);
+        QTRY_COMPARE(screen->cardPicture(), QSize(1280, 720));
+        QTRY_VERIFY(std::abs(screen->width() / screen->height() - 16.0 / 9.0) < 0.01);
+
+        // The screenshot shows the card
+        Preferences::instance().set("Cap.ScreenshotSource", 0);
+        Preferences::instance().set("Cap.ScreenshotFormat", 0);
+        QSignalSpy saved(screen, &AmigaScreen::screenshotSaved);
+        screen->takeScreenshot();
+        QTRY_COMPARE(saved.size(), 1);
+        const QImage image(saved[0][0].toUrl().toLocalFile());
+        QCOMPARE(image.size(), QSize(1280, 720));
+        QCOMPARE(image.pixelColor(0, 0), QColor(0, 0, 255));
+        QCOMPARE(image.pixelColor(200, 100), QColor(255, 0, 0));
+        QCOMPARE(image.pixelColor(201, 100), QColor(0, 255, 0));
+        QCOMPARE(image.pixelColor(207, 107), QColor(0, 255, 0));
+        QCOMPARE(image.pixelColor(208, 107), QColor(0, 0, 255));
+
+        // So does the window, as soon as the flash of the camera has faded away
+        const QPointF spot = screen->mapToScene({ screen->width() / 2, screen->height() / 2 });
+        const auto shown = [&] {
+            const QImage grab = window->grabWindow();
+            return grab.pixelColor((spot * grab.width() / window->width()).toPoint());
+        };
+        QTRY_COMPARE(shown(), QColor(0, 0, 255));
+
+        // And the preview of a snapshot
+        const auto snapshot = core->amiga.takeSnapshot(utl::Compressor::NONE);
+        const auto [w, h] = snapshot->previewImageSize();
+        QVERIFY(std::abs(double(w) / double(h) - 16.0 / 9.0) < 0.02);
+        QCOMPARE(snapshot->previewImageData()[0], 0xFFFF0000);
+
+        // Back to the native video
+        write('b', info.regAddr + 0xB000, 0);
+        QTRY_VERIFY(screen->cardPicture().isEmpty());
+        QTRY_VERIFY(std::abs(screen->width() / screen->height() - 4.0 / 3.0) < 0.01);
     }
 
     void redrawingStopsInPauseMode()
