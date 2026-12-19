@@ -10,6 +10,7 @@
 #include <QQuickWindow>
 #include <rhi/qrhi.h>
 #include "VAmiga.h"
+#include "FrameSource.h"
 #include "ImageFile.h"
 #include "PointerLock.h"
 #include "Preferences.h"
@@ -40,7 +41,8 @@ class DisplayRenderer : public QQuickRhiItemRenderer {
     };
 
     std::shared_ptr<DisplayStats> stats;
-    std::shared_ptr<vamiga::VAmiga> emu;
+    std::shared_ptr<vamiga::VAmiga> emu;        // Keeps the pixels alive
+    std::shared_ptr<FrameSource> source;
     QRectF textureRect;
 
     QRhi *rhi = nullptr;
@@ -51,8 +53,10 @@ class DisplayRenderer : public QQuickRhiItemRenderer {
     std::unique_ptr<QRhiComputePipeline> mergePipeline;
     std::unique_ptr<QRhiGraphicsPipeline> screenPipeline;
 
-    vamiga::isize lastFrame = -1;
-    bool lof = true, prevlof = true;
+    long lastFrame = -1;
+    MergeUniforms merge { 0, 0, 1.0f, 1.0f };
+    bool configured = false;                // The uniforms are up to date
+    int idleFrames = 0;                     // Redraws without a new frame
     QElapsedTimer clock;
 
     // Screenshots
@@ -97,7 +101,7 @@ private:
         merged.reset(rhi->newTexture(QRhiTexture::RGBA8, QSize(width, 4 * height), 1,
                                      QRhiTexture::UsedWithLoadStore | QRhiTexture::UsedAsTransferSource));
         merged->create();
-        lastFrame = -1;
+        configured = false;
 
         const auto sampler = [&](QRhiSampler::Filter filter) {
             auto *result = rhi->newSampler(filter, filter, QRhiSampler::None,
@@ -159,38 +163,77 @@ private:
         }, Qt::QueuedConnection);
         if (screen->takeTextureRequest()) textureRequested = true;
         receiver = screen;
+        source = machine ? machine->frameSource() : nullptr;
         emu = machine ? machine->core() : nullptr;
         textureRect = machine ? machine->property("textureRect").toRectF() : QRectF();
+        configured = false;
+        idleFrames = 0;
     }
 
     void render(QRhiCommandBuffer *cb) override
     {
-        auto *updates = rhi->nextResourceUpdateBatch();
+        QRhiResourceUpdateBatch *updates = nullptr;
         bool fresh = false;
-        vamiga::isize gap = 0;
+        long gap = 0;
 
-        if (emu) {
+        if (source) fresh = source->next([&](const Frame &frame) {
 
-            // Hand the latest frame over to the GPU
-            emu->videoPort.lockTexture();
-            vamiga::isize nr = 0;
-            const auto *texels = emu->videoPort.getTexture(&nr, &lof, &prevlof);
-            if (nr != lastFrame) {
-                const QRhiTextureSubresourceUploadDescription data(texels, quint32(width * height * 4));
-                updates->uploadTexture(fields[lof ? 0 : 1].get(), QRhiTextureUploadEntry(0, 0, data));
-                gap = lastFrame < 0 ? 0 : nr - lastFrame - 1;
-                lastFrame = nr;
-                fresh = true;
+            /* Hand the frame over to the GPU. The pixels are not copied into the
+             * batch, so it must be submitted before this function returns.
+             */
+            auto *upload = rhi->nextResourceUpdateBatch();
+            const auto *pixels = reinterpret_cast<const char *>(frame.pixels);
+            constexpr qsizetype size = width * height * 4;
+
+            // The OpenGL backend reads the pixels later, at the end of the frame
+            const bool copy = rhi->backend() == QRhi::OpenGLES2;
+            const QRhiTextureSubresourceUploadDescription data(
+                copy ? QByteArray(pixels, size) : QByteArray::fromRawData(pixels, size));
+            upload->uploadTexture(fields[frame.lof ? 0 : 1].get(), QRhiTextureUploadEntry(0, 0, data));
+            merge.weave = frame.lof != frame.prevlof;
+            merge.current = frame.lof ? 0 : 1;
+            upload->updateDynamicBuffer(mergeUniforms.get(), 0, sizeof(merge), &merge);
+            cb->resourceUpdate(upload);
+
+            gap = lastFrame < 0 ? 0 : frame.nr - lastFrame - 1;
+            lastFrame = frame.nr;
+        });
+
+        // The merged picture is still there if nothing has changed
+        if (fresh || !configured) {
+
+            if (!configured) {
+                updates = rhi->nextResourceUpdateBatch();
+                updateUniforms(updates);
+                configured = true;
             }
-            emu->videoPort.unlockTexture();
+            cb->beginComputePass(updates);
+            cb->setComputePipeline(mergePipeline.get());
+            cb->setShaderResources();
+            cb->dispatch((width + localSize - 1) / localSize, (4 * height + localSize - 1) / localSize, 1);
+            cb->endComputePass();
 
-            // Let the emulator compute the next one
-            emu->wakeUp();
+            const QSize size = renderTarget()->pixelSize();
+            cb->beginPass(renderTarget(), Qt::black, { 1.0f, 0 });
+            cb->setGraphicsPipeline(screenPipeline.get());
+            cb->setViewport({ 0, 0, float(size.width()), float(size.height()) });
+            cb->setShaderResources();
+            cb->draw(4);
+            cb->endPass();
         }
+        if (std::exchange(textureRequested, false)) readTexture(cb);
+        measure(cb, fresh, gap);
 
-        const MergeUniforms merge { lof != prevlof, lof ? 0 : 1, 1.0f, 1.0f };
-        updates->updateDynamicBuffer(mergeUniforms.get(), 0, sizeof(merge), &merge);
+        /* Keep going with the next VSYNC. If the machine is paused, stop after some
+         * redraws (which are needed to complete a screenshot). The next call of
+         * synchronize() starts over.
+         */
+        idleFrames = fresh ? 0 : idleFrames + 1;
+        if (idleFrames < 30 || (source && source->isActive())) update();
+    }
 
+    void updateUniforms(QRhiResourceUpdateBatch *updates)
+    {
         ScreenUniforms screen;
         const QMatrix4x4 correction = rhi->clipSpaceCorrMatrix();
         std::copy_n(correction.constData(), 16, screen.correction);
@@ -199,48 +242,29 @@ private:
         screen.rect[2] = float(textureRect.width());
         screen.rect[3] = float(textureRect.height());
         updates->updateDynamicBuffer(screenUniforms.get(), 0, sizeof(screen), &screen);
-
-        cb->beginComputePass(updates);
-        cb->setComputePipeline(mergePipeline.get());
-        cb->setShaderResources();
-        cb->dispatch((width + localSize - 1) / localSize, (4 * height + localSize - 1) / localSize, 1);
-        if (std::exchange(textureRequested, false)) {
-
-            /* The result arrives some frames later. Don't wait for the next call
-             * of synchronize() to deliver it, because this may take forever.
-             */
-            readback.completed = [this] {
-                const auto size = readback.pixelSize;
-                const QImage image = QImage(reinterpret_cast<const uchar *>(readback.data.constData()),
-                                            size.width(), size.height(), QImage::Format_RGBX8888).copy();
-                readback.data.clear();
-                QMetaObject::invokeMethod(qApp, [screen = receiver, image] {
-                    if (screen) screen->textureReceived(image);
-                }, Qt::QueuedConnection);
-            };
-            auto *batch = rhi->nextResourceUpdateBatch();
-            batch->readBackTexture(QRhiReadbackDescription(merged.get()), &readback);
-            cb->endComputePass(batch);
-
-        } else {
-            cb->endComputePass();
-        }
-
-        const QSize size = renderTarget()->pixelSize();
-        cb->beginPass(renderTarget(), Qt::black, { 1.0f, 0 });
-        cb->setGraphicsPipeline(screenPipeline.get());
-        cb->setViewport({ 0, 0, float(size.width()), float(size.height()) });
-        cb->setShaderResources();
-        cb->draw(4);
-        cb->endPass();
-
-        measure(cb, fresh, gap);
-
-        // Keep going with the next VSYNC
-        update();
+        updates->updateDynamicBuffer(mergeUniforms.get(), 0, sizeof(merge), &merge);
     }
 
-    void measure(QRhiCommandBuffer *cb, bool fresh, vamiga::isize gap)
+    void readTexture(QRhiCommandBuffer *cb)
+    {
+        /* The result arrives some frames later. Don't wait for the next call
+         * of synchronize() to deliver it, because this may take forever.
+         */
+        readback.completed = [this] {
+            const auto size = readback.pixelSize;
+            const QImage image = QImage(reinterpret_cast<const uchar *>(readback.data.constData()),
+                                        size.width(), size.height(), QImage::Format_RGBX8888).copy();
+            readback.data.clear();
+            QMetaObject::invokeMethod(qApp, [screen = receiver, image] {
+                if (screen) screen->textureReceived(image);
+            }, Qt::QueuedConnection);
+        };
+        auto *batch = rhi->nextResourceUpdateBatch();
+        batch->readBackTexture(QRhiReadbackDescription(merged.get()), &readback);
+        cb->resourceUpdate(batch);
+    }
+
+    void measure(QRhiCommandBuffer *cb, bool fresh, long gap)
     {
         QMutexLocker guard(&stats->mutex);
         stats->frames++;
@@ -287,7 +311,12 @@ AmigaScreen::setMachine(Machine *machine)
 {
     if (m_machine == machine) return;
     m_machine = machine;
-    if (machine) connect(machine, &Machine::textureRectChanged, this, &QQuickItem::update);
+    if (machine) {
+        connect(machine, &Machine::textureRectChanged, this, &QQuickItem::update);
+
+        // Redrawing stops in pause mode
+        connect(machine, &Machine::stateChanged, this, &QQuickItem::update);
+    }
     Q_EMIT machineChanged();
     update();
 }

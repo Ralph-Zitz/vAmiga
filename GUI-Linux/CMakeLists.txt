@@ -8,6 +8,13 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
+# Optimizing across all files speeds up the emulator by about 20 percent
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+  include(CheckIPOSupported)
+  check_ipo_supported(RESULT LTO_SUPPORTED LANGUAGES CXX)
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ${LTO_SUPPORTED})
+endif()
+
 # The emulator core is used as is (the headless test app is not built)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../Core core EXCLUDE_FROM_ALL)
 
@@ -28,6 +35,7 @@ set(SOURCES
   src/AmigaScreen.h      src/AmigaScreen.cpp
   src/DiskExporter.h     src/DiskExporter.cpp
   src/DisplayMode.h      src/DisplayMode.cpp
+  src/FrameSource.h      src/FrameSource.cpp
   src/GamePads.h         src/GamePads.cpp
   src/ImageFile.h        src/ImageFile.cpp
   src/ImageStore.h

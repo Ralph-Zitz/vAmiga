@@ -79,7 +79,7 @@ Machine::runScript(const QUrl &url)
 //
 
 QVariantList
-Machine::drives() const
+Machine::floppyInfo() const
 {
     QVariantList result;
 
@@ -176,14 +176,14 @@ Machine::exportDiskTo(int nr, const QString &path)
         emu->df[nr]->setFlag(DiskFlags::MODIFIED, false);
     });
     if (ok) Preferences::instance().addRecent(QString("export%1").arg(nr), path);
-    Q_EMIT drivesChanged();
+    updateDrives();
 }
 
 void
 Machine::setWriteProtected(int nr, bool value)
 {
     if (validDrive(nr)) emu->df[nr]->setFlag(DiskFlags::PROTECTED, value);
-    Q_EMIT drivesChanged();
+    updateDrives();
 }
 
 //
@@ -191,7 +191,7 @@ Machine::setWriteProtected(int nr, bool value)
 //
 
 QVariantList
-Machine::hardDrives() const
+Machine::hardDriveInfo() const
 {
     QVariantList result;
 
@@ -249,7 +249,7 @@ Machine::restarting(const QString &title, const std::function<void()> &fn)
     });
     if (wasPowered && !powered()) togglePower();
 
-    Q_EMIT drivesChanged();
+    updateDrives();
     Q_EMIT optionsChanged();
     Q_EMIT stateChanged();
 }
@@ -302,7 +302,7 @@ Machine::keepInMemory(int nr)
 {
     if (!validDrive(nr)) return;
     attempt(tr("The hard drive could not be loaded into memory"), [&] { emu->hd[nr]->loadIntoMemory(); });
-    Q_EMIT drivesChanged();
+    updateDrives();
 }
 
 void
@@ -314,7 +314,7 @@ Machine::keepInFile(int nr, const QUrl &url)
         emu->hd[nr]->saveAs(fsPath(url.toLocalFile()));
         Preferences::instance().addRecent("hd", url.toLocalFile());
     });
-    Q_EMIT drivesChanged();
+    updateDrives();
 }
 
 void
@@ -322,21 +322,21 @@ Machine::persistHardDrive(int nr)
 {
     if (!validDrive(nr)) return;
     attempt(tr("The hard drive could not be saved"), [&] { emu->hd[nr]->persist(); });
-    Q_EMIT drivesChanged();
+    updateDrives();
 }
 
 void
 Machine::setHardDriveProtected(int nr, bool value)
 {
     if (validDrive(nr)) emu->hd[nr]->setFlag(DiskFlags::PROTECTED, value);
-    Q_EMIT drivesChanged();
+    updateDrives();
 }
 
 void
 Machine::setBootable(int nr, bool value)
 {
     if (validDrive(nr)) emu->hd[nr]->setFlag(DiskFlags::BOOTABLE, value);
-    Q_EMIT drivesChanged();
+    updateDrives();
 }
 
 void
@@ -346,7 +346,7 @@ Machine::setWriteThrough(int nr, bool value)
     attempt(tr("The setting could not be changed"), [&] {
         emu->set(Opt::HDR_WRITE_THROUGH, i64(value ? WriteThroughMode::ON_IDLE : WriteThroughMode::NEVER), nr);
     });
-    Q_EMIT drivesChanged();
+    updateDrives();
 }
 
 QVariantMap

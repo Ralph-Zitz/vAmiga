@@ -11,6 +11,7 @@
 #include "VAmiga.h"
 #include "Option.h"
 #include "AudioOutput.h"
+#include "FrameSource.h"
 #include "GamePads.h"
 #include "KeyMap.h"
 #include "MachineSupport.h"
@@ -43,6 +44,13 @@ static void
 receive(const void *listener, Message msg, std::exception_ptr exception)
 {
     auto *machine = const_cast<Machine *>(static_cast<const Machine *>(listener));
+
+    // Give the emulator thread a name (for profilers and the benchmark)
+    static thread_local const int named = pthread_setname_np(pthread_self(), "emulator");
+    (void)named;
+
+    // Programs may switch between the drives many times per frame. This is of no interest
+    if (msg.type == Msg::DRIVE_SELECT) return;
 
     CoreMessage copy;
     copy.type = long(msg.type);
@@ -115,6 +123,15 @@ Machine::Machine(QObject *parent) : QObject(parent), emu(makeEmulator())
 
     audio = std::make_unique<AudioOutput>(emu);
 
+    frames = std::make_shared<FrameSource>(emu);
+    connect(this, &Machine::optionsChanged, this, &Machine::configureFrames);
+
+    // The state of the drives changes quickly. Nobody can read it faster than this
+    driveTimer.setSingleShot(true);
+    driveTimer.setInterval(40);
+    connect(&driveTimer, &QTimer::timeout, this, &Machine::updateDrives);
+    updateDrives();
+
     // Let QML connect to the signals first
     QTimer::singleShot(0, this, &Machine::startUp);
 }
@@ -131,7 +148,7 @@ void
 Machine::startUp()
 {
     if (const auto *screen = QGuiApplication::primaryScreen()) {
-        emu->setAsync(Opt::HOST_REFRESH_RATE, qRound(screen->refreshRate()));
+        setRefreshRate(screen->refreshRate());
     }
 
     // Install the ROMs of the previous session
@@ -255,6 +272,7 @@ Machine::updateMetrics()
     }
     metricsClock.start();
     lastFrame = nr;
+    updateDrives();
     Q_EMIT metricsChanged();
 }
 
@@ -326,7 +344,37 @@ Machine::setActive(bool active)
 void
 Machine::setRefreshRate(qreal hz)
 {
-    if (hz > 0) emu->setAsync(Opt::HOST_REFRESH_RATE, qRound(hz));
+    if (hz <= 0) return;
+    refreshRate = hz;
+    emu->setAsync(Opt::HOST_REFRESH_RATE, qRound(hz));
+    configureFrames();
+}
+
+void
+Machine::configureFrames()
+{
+    const double native = emu->get(Opt::AMIGA_VIDEO_FORMAT) == i64(TV::PAL) ? 50 : 60;
+    frames->configure(emu->get(Opt::AMIGA_VSYNC) != 0, int(emu->get(Opt::AMIGA_RUN_AHEAD)),
+                      native * speed() / 100.0, refreshRate);
+}
+
+void
+Machine::updateDrives()
+{
+    driveTimer.stop();
+
+    // All controls share this information, so it is worth to check for changes
+    auto floppies = floppyInfo(), disks = hardDriveInfo();
+    if (floppies == driveStatus && disks == hardDriveStatus) return;
+    driveStatus = std::move(floppies);
+    hardDriveStatus = std::move(disks);
+    Q_EMIT drivesChanged();
+}
+
+void
+Machine::updateDrivesSoon()
+{
+    if (!driveTimer.isActive()) driveTimer.start();
 }
 
 void
@@ -651,23 +699,23 @@ Machine::process(const CoreMessage &msg)
                 pendingDisks[size_t(std::clamp(msg.payload[0], 0, 3))].clear();
                 Q_EMIT failed(tr("The disk could not be inserted"), msg.error);
             }
-            Q_EMIT drivesChanged();
+            updateDrives();
             break;
 
         case Msg::DISK_EJECT: case Msg::DRIVE_STEP: case Msg::DRIVE_POLL: case Msg::HDR_STEP:
             playSound(msg);
-            Q_EMIT drivesChanged();
+            updateDrivesSoon();
             break;
 
         case Msg::DRIVE_CONNECT: case Msg::HDC_CONNECT:
-            Q_EMIT drivesChanged();
+            updateDrivesSoon();
             Q_EMIT optionsChanged();
             break;
 
-        case Msg::DRIVE_SELECT: case Msg::DRIVE_READ: case Msg::DRIVE_WRITE: case Msg::DRIVE_LED: case Msg::DRIVE_MOTOR:
+        case Msg::DRIVE_READ: case Msg::DRIVE_WRITE: case Msg::DRIVE_LED: case Msg::DRIVE_MOTOR:
         case Msg::DISK_PROTECTED: case Msg::HDC_STATE: case Msg::HDR_ATTACH: case Msg::HDR_DETACH:
         case Msg::HDR_IDLE: case Msg::HDR_READ: case Msg::HDR_WRITE:
-            Q_EMIT drivesChanged();
+            updateDrivesSoon();
             break;
 
         case Msg::ROM_LOADED:
@@ -689,7 +737,7 @@ Machine::process(const CoreMessage &msg)
             }
             updateTextureRect();
             Q_EMIT flash();
-            Q_EMIT drivesChanged();
+            updateDrives();
             Q_EMIT optionsChanged();
             Q_EMIT stateChanged();
             break;
@@ -711,7 +759,7 @@ Machine::process(const CoreMessage &msg)
         case Msg::WORKSPACE_LOADED:
             updateTextureRect();
             Q_EMIT romChanged();
-            Q_EMIT drivesChanged();
+            updateDrives();
             Q_EMIT optionsChanged();
             Q_EMIT stateChanged();
             break;

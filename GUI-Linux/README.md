@@ -54,6 +54,12 @@ windows, and the picture produced by the core (`shot.png.core.png`) to compare w
 `--opengl` switches from Vulkan to OpenGL, which is also used if Vulkan is not
 available. The status bar shows a warning if no graphics card is used at all.
 
+The output includes the CPU time of each thread. `skipped` counts the frames that
+were computed but never shown. It should be 0 in normal operation.
+
+Release builds are optimized across all files, which takes a while. Use
+`-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF` for quicker builds during development.
+
 ## License
 
 GPL-3.0-or-later, like the macOS app. The core keeps its own license (MPL-2.0).

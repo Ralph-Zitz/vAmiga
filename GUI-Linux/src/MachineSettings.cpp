@@ -211,7 +211,7 @@ Machine::revertPage(const QString &page, const QString &preset)
     }
     updateTextureRect();
     Q_EMIT optionsChanged();
-    Q_EMIT drivesChanged();
+    updateDrives();
     if (!error.isEmpty()) Q_EMIT failed(tr("Some settings could not be changed"), error);
 }
 
@@ -231,7 +231,7 @@ Machine::applyPreset(const QString &kind, const QString &name)
     });
     updateTextureRect();
     Q_EMIT optionsChanged();
-    Q_EMIT drivesChanged();
+    updateDrives();
 }
 
 void

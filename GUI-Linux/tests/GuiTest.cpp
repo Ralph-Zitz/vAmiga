@@ -8,12 +8,14 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <random>
 #include <linux/input-event-codes.h>
 #include "VAmiga.h"
 #include "AmigaScreen.h"
 #include "AudioOutput.h"
 #include "DiskExporter.h"
 #include "DisplayMode.h"
+#include "FrameSource.h"
 #include "GamePads.h"
 #include "ImageFile.h"
 #include "KeyMap.h"
@@ -88,6 +90,96 @@ private Q_SLOTS:
         const auto mhz = [&] { return machine.activity(0, 60)["text"].toString().section(' ', 0, 0).toDouble(); };
         QTest::qWait(4000);
         QVERIFY2(std::abs(mhz() - 7.09) < 0.4, qPrintable(QString::number(mhz())));
+    }
+
+    void unsteadyRedrawsLoseNoFrames()
+    {
+        Machine machine;
+        machine.installAros();
+        machine.setRefreshRate(60);
+        auto source = machine.frameSource();
+        std::mt19937 random(1);
+        QTest::qWait(300);
+
+        // Redraw with 60 Hz on average, but in intervals of 11 to 23 ms
+        int frames = 0, lost = 0, behind = 0;
+        long last = -1;
+        auto time = std::chrono::steady_clock::now();
+        QElapsedTimer clock;
+        clock.start();
+        while (clock.elapsed() < 5000) {
+            source->next([&](const Frame &frame) {
+                isize newest; bool lof, prevlof;
+                machine.core()->videoPort.getTexture(&newest, &lof, &prevlof);
+                QCOMPARE_GE(long(newest), frame.nr);
+                behind += long(newest) > frame.nr;
+                if (last >= 0) lost += int(frame.nr - last - 1);
+                last = frame.nr;
+                frames++;
+            });
+            time += std::chrono::microseconds(std::uniform_int_distribution(11000, 22300)(random));
+            std::this_thread::sleep_until(time);
+        }
+        qInfo() << "frames" << frames << "lost" << lost << "shown one frame late" << behind;
+        QVERIFY(std::abs(frames - 250) <= 5);
+        QCOMPARE(lost, 0);
+        QVERIFY(behind < frames / 5);       // The queue must not cause a permanent delay
+    }
+
+    void frameSourceModes()
+    {
+        Machine machine;
+        machine.installAros();
+        machine.setRefreshRate(60);
+        auto source = machine.frameSource();
+        const auto run = [&](int ms, int step) {
+            int frames = 0;
+            long first = -1, last = -1;
+            QElapsedTimer clock;
+            clock.start();
+            while (clock.elapsed() < ms) {
+                source->next([&](const Frame &frame) { if (first < 0) first = frame.nr; last = frame.nr; frames++; });
+                QTest::qWait(step);
+            }
+            return std::pair(frames, last - first + 1);
+        };
+        run(200, 10);
+
+        // Run ahead and run behind
+        for (const int ahead : { 2, -6, 0 }) {
+            machine.setOption("AMIGA.RUN_AHEAD", ahead);
+            run(100, 10);
+            const auto [frames, range] = run(1000, 8);
+            QVERIFY2(frames >= 45 && frames <= 55, qPrintable(QString("%1: %2").arg(ahead).arg(frames)));
+        }
+
+        // Nobody may lag behind if the monitor is slower than the Amiga
+        machine.setRefreshRate(30);
+        const auto [slow, range] = run(1000, 33);
+        QVERIFY(slow <= 31 && range >= 45);
+        machine.setRefreshRate(60);
+
+        // In VSYNC mode, the redraws set the pace
+        machine.setOption("AMIGA.VSYNC", 1);
+        run(100, 16);
+        const auto [synced, all] = run(1000, 16);
+        QVERIFY2(synced >= 52 && synced <= 64, qPrintable(QString::number(synced)));
+
+        // A hidden window is not redrawn, but the machine must go on
+        QTest::qWait(300);
+        const auto before = machine.core()->agnus.getInfo().frame;
+        QTest::qWait(1000);
+        const auto after = machine.core()->agnus.getInfo().frame;
+        QVERIFY2(after - before >= 45 && after - before <= 55, qPrintable(QString::number(after - before)));
+        machine.setOption("AMIGA.VSYNC", 0);
+
+        // No new frames in pause mode
+        machine.toggleRun();
+        run(100, 10);
+        QCOMPARE(run(300, 10).first, 0);
+        QVERIFY(!source->isActive());
+        machine.toggleRun();
+        QVERIFY(run(500, 10).first > 15);
     }
 
     void keyboardAndFocus()

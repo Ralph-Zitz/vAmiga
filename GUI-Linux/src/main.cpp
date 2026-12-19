@@ -3,11 +3,27 @@
 
 #include <QCommandLineParser>
 #include <QDir>
+#include <QFile>
+#include <QMap>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QQuickStyle>
 #include "AmigaScreen.h"
 #include "App.h"
+#include <cmath>
+
+// CPU time consumed by each thread so far (in milliseconds)
+static QMap<QString, double>
+threadTimes()
+{
+    QMap<QString, double> result;
+    for (const auto &tid : QDir("/proc/self/task").entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        QFile file("/proc/self/task/" + tid + "/schedstat"), comm("/proc/self/task/" + tid + "/comm");
+        if (!file.open(QIODevice::ReadOnly) || !comm.open(QIODevice::ReadOnly)) continue;
+        result[QString(comm.readAll()).trimmed()] += file.readAll().split(' ').value(0).toDouble() / 1e6;
+    }
+    return result;
+}
 
 static void
 runBenchmark(QQuickWindow *window, int seconds, const QString &screenshot)
@@ -20,11 +36,19 @@ runBenchmark(QQuickWindow *window, int seconds, const QString &screenshot)
 
         display->takeStats();
         const int resyncs = machine->resyncs();
+        const auto times = threadTimes();
         const int underflows = machine->property("underflows").toInt();
 
         QTimer::singleShot(seconds * 1000, window, [=] {
 
             auto result = QJsonObject::fromVariantMap(display->takeStats());
+            QJsonObject cpu;
+            const auto now = threadTimes();
+            for (auto it = now.begin(); it != now.end(); it++) {
+                const double percent = (it.value() - times.value(it.key())) / (10.0 * seconds);
+                if (percent >= 0.05) cpu[it.key()] = std::round(100 * percent) / 100;
+            }
+            result["threadCpuPercent"] = cpu;
             result["emulatedFps"] = machine->fps();
             result["cpuLoad"] = machine->cpuLoad();
             result["resyncs"] = machine->resyncs() - resyncs;

@@ -18,6 +18,7 @@
 
 namespace vamiga { class VAmiga; class Snapshot; }
 class AudioOutput;
+class FrameSource;
 class QImage;
 
 // GUI-side copy of a message sent by the emulator thread
@@ -73,17 +74,20 @@ public:
     // The renderer shares ownership, because it lives on another thread
     std::shared_ptr<vamiga::VAmiga> core() const { return emu; }
 
+    // Delivers the pictures
+    std::shared_ptr<FrameSource> frameSource() const { return frames; }
+
     bool powered() const;
     bool running() const;
     bool warping() const;
     bool hasRom() const;
     QString romTitle() const;
     bool hasAudio() const;
-    QVariantList drives() const;
+    QVariantList drives() const { return driveStatus; }
     double fps() const { return emulatedFps; }
     double cpuLoad() const;
     int resyncs() const;
-    QVariantList hardDrives() const;
+    QVariantList hardDrives() const { return hardDriveStatus; }
     bool tracking() const;
     bool halted() const;
     int speed() const;
@@ -120,6 +124,9 @@ public:
     // the user does not want to be asked. Use -1 to check all drives
     Q_INVOKABLE QString unsavedFloppies(int nr = -1) const;
     Q_INVOKABLE QString unsavedHardDrives(int nr = -1) const;
+
+    // Reads the state of all drives and emits a signal if something has changed
+    void updateDrives();
 
     // Floppy drives
     Q_INVOKABLE void insertDisk(int nr, const QUrl &url);
@@ -231,6 +238,10 @@ Q_SIGNALS:
 private:
 
     void startUp();
+    void configureFrames();
+    void updateDrivesSoon();
+    QVariantList floppyInfo() const;
+    QVariantList hardDriveInfo() const;
     void process(const CoreMessage &msg);
     void updateTextureRect();
     void updateMetrics();
@@ -251,6 +262,10 @@ private:
 
     std::shared_ptr<vamiga::VAmiga> emu;
     std::unique_ptr<AudioOutput> audio;
+    std::shared_ptr<FrameSource> frames;
+    double refreshRate = 0;
+    QVariantList driveStatus, hardDriveStatus;
+    QTimer driveTimer;
     QTimer metricsTimer;
     QElapsedTimer metricsClock;
     qint64 lastFrame = 0;

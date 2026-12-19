@@ -7,6 +7,7 @@
 #include <QtTest>
 #include <linux/input-event-codes.h>
 #include "VAmiga.h"
+#include "AmigaScreen.h"
 #include "App.h"
 
 using namespace vamiga;
@@ -256,6 +257,28 @@ private Q_SLOTS:
         QTest::keyClick(window, Qt::Key_3, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_COMPARE(app->screenshots().size(), 4);
         QCOMPARE(QImage(QUrl(app->screenshots().last()).toLocalFile()).size(), QSize(320, 200));
+    }
+
+    void redrawingStopsInPauseMode()
+    {
+        if (QGuiApplication::platformName() == "offscreen") QSKIP("Needs a graphics card");
+
+        auto *display = window->findChild<AmigaScreen *>();
+        machine->toggleRun();
+        QTest::qWait(1000);
+        display->measureFps();
+        QTest::qWait(1000);
+        QVERIFY(display->measureFps() < 2);
+
+        // Screenshots must work nevertheless
+        QTest::keyClick(window, Qt::Key_3, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE_WITH_TIMEOUT(app->screenshots().size(), 1, 1500);
+
+        machine->toggleRun();
+        QTest::qWait(500);
+        display->measureFps();
+        QTest::qWait(1000);
+        QVERIFY(display->measureFps() > 30);
     }
 
     void severalWindows()

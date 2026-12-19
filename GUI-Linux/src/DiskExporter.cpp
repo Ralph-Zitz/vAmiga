@@ -193,6 +193,6 @@ DiskExporter::save(const QString &format, const QUrl &url)
     } else {
         machine->core()->df[drive]->setFlag(DiskFlags::MODIFIED, false);
     }
-    Q_EMIT machine->drivesChanged();
+    machine->updateDrives();
     return {};
 }
