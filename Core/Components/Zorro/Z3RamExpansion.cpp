@@ -10,6 +10,8 @@
 #include "vaconfig.h"
 #include "Z3RamExpansion.h"
 #include "Memory.h"
+#include "CPU.h"
+#include "Motherboard.h"
 
 namespace vamiga {
 
@@ -39,6 +41,13 @@ isize
 Z3RamExpansion::pages() const
 {
     return mem.z3RamSize() / KB(64);
+}
+
+bool
+Z3RamExpansion::supported() const
+{
+    if (ZorroBoard::supported()) return true;
+    return motherboard.getModel() == MotherboardModel::A1200 && cpu.getAddrMask() == 0xFFFFFFFF;
 }
 
 bool

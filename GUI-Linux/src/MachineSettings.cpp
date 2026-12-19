@@ -356,8 +356,13 @@ Machine::describeModel(QSet<int> &warnings) const
 
     result << memorySize(value(Opt::MEM_CHIP_RAM)) + " Chip RAM";
     for (const auto &[opt, name] : { std::pair(Opt::MEM_SLOW_RAM, "Slow RAM"), { Opt::MEM_FAST_RAM, "Fast RAM" },
-                                     { Opt::MEM_MOBO_RAM, "Motherboard RAM" }, { Opt::MEM_Z3_RAM, "Zorro III RAM" } }) {
+                                     { Opt::MEM_MOBO_RAM, "Motherboard RAM" } }) {
         if (value(opt) > 0) result << QString("%1 %2").arg(memorySize(value(opt)), name);
+    }
+    if (value(Opt::MEM_Z3_RAM) > 0) {
+        const bool problem = !z3RamProblem().isEmpty();
+        if (problem) warnings.insert(int(result.size()));
+        result << QString("%1 %2").arg(memorySize(value(Opt::MEM_Z3_RAM)), z3RamName()) + (problem ? " (not usable)" : "");
     }
     if (const auto card = RtgCardModel(value(Opt::RTG_CARD)); card != RtgCardModel::NONE) {
         const bool problem = !cardProblem().isEmpty();
@@ -387,20 +392,50 @@ Machine::describeModel(QSet<int> &warnings) const
     return result;
 }
 
+// Checks for a processor with an address bus of 24 bits
+static bool
+hasNarrowBus(i64 revision)
+{
+    const auto cpu = CPURev(revision);
+    return cpu == CPURev::M68000 || cpu == CPURev::M68010 || cpu == CPURev::M68EC020;
+}
+
+// An A1200 has no Zorro slots. Its additional RAM represents an accelerator card.
+QString
+Machine::z3RamName() const
+{
+    const bool a1200 = MotherboardModel(emu->get(Opt::MOBO_MODEL)) == MotherboardModel::A1200;
+    return a1200 ? "Accelerator RAM" : "Zorro III RAM";
+}
+
+// Explains why the Amiga can't make use of the Zorro III RAM
+QString
+Machine::z3RamProblem() const
+{
+    if (emu->get(Opt::MEM_Z3_RAM) == 0) return {};
+
+    const auto model = MotherboardModel(emu->get(Opt::MOBO_MODEL));
+    if (model != MotherboardModel::A1200 && model != MotherboardModel::A3000 && model != MotherboardModel::A4000) {
+        return "This Amiga can't use the RAM. It needs an A1200, A3000 or A4000.";
+    }
+    if (hasNarrowBus(emu->get(Opt::CPU_REVISION))) {
+        return "The processor can't reach the RAM. It needs a 68020 or better. The 68EC020 doesn't suffice.";
+    }
+    return {};
+}
+
 // Explains why the Amiga can't make use of the selected graphics card
 QString
 Machine::cardProblem() const
 {
     const auto card = RtgCardModel(emu->get(Opt::RTG_CARD));
-    const auto cpu = CPURev(emu->get(Opt::CPU_REVISION));
 
     // The card and the Fast RAM have to share the address space of Zorro II
     if (card == RtgCardModel::PICASSO2P && emu->get(Opt::MEM_FAST_RAM) > 4096) {
         return "There is no room for the card. It shares an address range with Fast RAM, which must not exceed 4 MB.";
     }
     // The video memory is located outside the 24 bit address space
-    if (card == RtgCardModel::VIRTUAL &&
-        (cpu == CPURev::M68000 || cpu == CPURev::M68010 || cpu == CPURev::M68EC020)) {
+    if (card == RtgCardModel::VIRTUAL && hasNarrowBus(emu->get(Opt::CPU_REVISION))) {
         return "The processor can't reach the card. It needs a 68020 or better. The 68EC020 doesn't suffice.";
     }
     return {};

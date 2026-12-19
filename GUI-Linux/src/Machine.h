@@ -58,6 +58,8 @@ class Machine : public QObject {
     Q_PROPERTY(bool halted READ halted NOTIFY stateChanged)
     Q_PROPERTY(QString infoText MEMBER infoText NOTIFY stateChanged)
     Q_PROPERTY(QString cardProblem READ cardProblem NOTIFY optionsChanged)
+    Q_PROPERTY(QString z3RamName READ z3RamName NOTIFY optionsChanged)
+    Q_PROPERTY(QString z3RamProblem READ z3RamProblem NOTIFY optionsChanged)
     Q_PROPERTY(int speed READ speed WRITE setSpeed NOTIFY optionsChanged)
     Q_PROPERTY(int warpMode READ warpMode NOTIFY optionsChanged)
     Q_PROPERTY(QVariantList servers READ servers NOTIFY serversChanged)
@@ -299,6 +301,8 @@ private:
     void diskInserted(int nr);
     QStringList describeModel(QSet<int> &warnings) const;
     QString cardProblem() const;
+    QString z3RamName() const;
+    QString z3RamProblem() const;
     QStringList describeMonitor() const;
     QStringList describeProfile() const;
     QString currentPreset(const QString &kind) const;

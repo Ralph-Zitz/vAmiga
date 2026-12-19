@@ -97,7 +97,13 @@ the tool type `BOARDTYPE` to `BOARDTYPE=vAmigaGfx`, and reboot. Then pick a scre
 the ScreenMode preferences. Their names start with `vAmiga`.
 
 Picasso96 keeps a copy of a screen in Fast RAM. With 8 MB of Fast RAM, the limit is about
-1920 x 1080 in 24 bits. Larger screens need an A3000 or A4000 with Zorro III RAM.
+1920 x 1080 in 24 bits. Larger screens need more RAM (Settings, Memory): Zorro III RAM in
+an A3000 or A4000, accelerator RAM in an A1200.
+
+A real A1200 has no Zorro III slots and takes 8 MB of Fast RAM at most, unless it is
+equipped with an accelerator card. The accelerator RAM represents the memory of such a
+card, without copying a specific one. Select the processor of the card, too, such as a
+68030. Its clock rate doesn't change, unless you raise it in the settings.
 
 ### Picasso II+
 

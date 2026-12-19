@@ -429,6 +429,44 @@ private Q_SLOTS:
         QTRY_VERIFY(machine->powered());
     }
 
+    // Adds the memory of an accelerator card to an A1200
+    void acceleratorRam()
+    {
+        auto *core = machine->core().get();
+        const auto cpu = core->get(Opt::CPU_REVISION), model = core->get(Opt::MOBO_MODEL);
+        const auto problem = [&] { return machine->property("z3RamProblem").toString(); };
+
+        machine->powerOff();
+        QTRY_VERIFY(!machine->powered());
+        machine->setOption("MOBO.MODEL", int(MotherboardModel::A500));
+        machine->setOption("CPU.REVISION", int(CPURev::M68030));
+        QTRY_VERIFY(problem().isEmpty());
+        machine->setOption("MEM.Z3_RAM", 16384);
+        QTRY_VERIFY(problem().contains("A1200"));
+        machine->setOption("MOBO.MODEL", int(MotherboardModel::A1200));
+        QTRY_VERIFY(problem().isEmpty());
+        QCOMPARE(machine->property("z3RamName").toString(), "Accelerator RAM");
+        machine->setOption("CPU.REVISION", int(CPURev::M68EC020));
+        QTRY_VERIFY(problem().contains("processor"));
+        machine->setOption("CPU.REVISION", int(CPURev::M68030));
+        QTRY_VERIFY(problem().isEmpty());
+
+        // The Rom must find the RAM
+        const auto source = [&] { return core->mem.debugger.getMemSrc(Accessor::CPU, 0x40000000); };
+        machine->togglePower();
+        machine->setOption("AMIGA.WARP_MODE", 2);
+        QTRY_VERIFY_WITH_TIMEOUT(source() == MemSrc::ZOR3, 60000);
+        machine->setOption("AMIGA.WARP_MODE", 1);
+        machine->powerOff();
+        QTRY_VERIFY(!machine->powered());
+
+        machine->setOption("MEM.Z3_RAM", 0);
+        machine->setOption("MOBO.MODEL", int(model));
+        machine->setOption("CPU.REVISION", int(cpu));
+        machine->togglePower();
+        QTRY_VERIFY(machine->powered());
+    }
+
     // Lets the Picasso II+ draw a picture
     void graphicsCard()
     {

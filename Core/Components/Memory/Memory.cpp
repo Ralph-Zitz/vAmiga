@@ -1163,7 +1163,8 @@ Memory::inMoboRam(u32 addr)
 bool
 Memory::inRam(u32 addr)
 {
-    return inChipRam(addr) || inSlowRam(addr) || inFastRam(addr) || inMoboRam(addr);
+    return inChipRam(addr) || inSlowRam(addr) || inFastRam(addr) || inMoboRam(addr) ||
+    z3RamExpansion.mappedInRam(addr);
 }
 
 bool
@@ -3763,9 +3764,16 @@ Memory::patch <MemSrc::EXT> (u32 addr, u8 value)
 void
 Memory::patch(u32 addr, u8 value)
 {
-    // Beyond the 24-bit space, only Motherboard RAM is patchable yet
+    // Beyond the 24-bit space, only RAM is patchable
     if (unlikely(addr >> 24)) {
-        if (getHiMemSrc(addr) == MemSrc::MOBO) patch <MemSrc::MOBO> (addr, value);
+
+        if (z3RamExpansion.mappedInRam(addr)) {
+            WRITE_Z3_8(addr, value);
+        } else if (rtgCard.mappedInVram(addr)) {
+            rtgCard.writeVram8(addr, value);
+        } else if (getHiMemSrc(addr) == MemSrc::MOBO) {
+            patch <MemSrc::MOBO> (addr, value);
+        }
         return;
     }
     

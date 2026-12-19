@@ -102,6 +102,9 @@ Other changes in the core:
 - The RESET instruction of the CPU puts all expansion boards back into autoconfig state.
   Before, they stayed in the memory map, which led to overlapping boards after a reboot.
 - Run-ahead copies the Zorro III RAM. It was left out before, which led to a crash.
+- Zorro III RAM can be added to an A1200 with a 32-bit processor, in place of the memory of
+  an accelerator card. The original machine has no such slot. It is off by default.
+- The hard drive can load data into Zorro III RAM. Before, this data was lost.
 - Boards can be shut up by Kickstart if there is no room for them.
 
 ## Differences that will remain

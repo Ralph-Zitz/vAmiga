@@ -100,6 +100,9 @@ public:
     virtual string revisionName() const override { return "1.0"; }
     virtual bool cacheable() const override      { return true; }
 
+    // In an A1200, the RAM acts as the memory of an accelerator card
+    bool supported() const override;
+
 
     //
     // Querying the memory map
