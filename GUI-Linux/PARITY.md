@@ -86,6 +86,7 @@ core's MIDI component is not registered in class `Amiga`. This has been left as 
 - [x] All screen modes of the chip in 4 to 32 bits, converted and scaled by the GPU
 - [x] With Vulkan, the GPU fetches the pixels from the copy of the video memory by itself.
       The CPU copies them once instead of three times.
+- [x] Only the modified areas of the picture are converted
 - [x] Automatic switching between the card and the native video, screenshots, snapshots
 - [x] Virtual card (Zorro III, 16 to 256 MB) with a Picasso96 driver in its ROM, up to
       5120 x 2880 in 8 to 32 bits, tested with Workbench 3.2.3 on an A1200 and an A4000

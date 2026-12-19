@@ -12,12 +12,17 @@ using Binding = QRhiShaderResourceBinding;
 // Size of a work group in rtg.comp
 static constexpr int localSize = 8;
 
+// Areas that can be converted separately
+static constexpr int maxAreas = 16;
+
 struct DecodeUniforms {
-    qint32 size[2];
     qint32 format, repeat;
     qint32 cursor[2];
-    qint32 cursorSize, invert;
+    qint32 cursorSize, invert, padding[2];
     float color[3][4];
+};
+struct AreaUniforms {
+    qint32 first[2], last[2];
 };
 struct VertexUniforms {
     float correction[16];
@@ -71,6 +76,7 @@ RtgPicture::build(QRhi *r, QRhiRenderTarget *target)
         return result;
     };
     decodeUniforms.reset(uniformBuffer(sizeof(DecodeUniforms)));
+    areaUniforms.reset(uniformBuffer(quint32(maxAreas * rhi->ubufAligned(sizeof(AreaUniforms)))));
     vertexUniforms.reset(uniformBuffer(sizeof(VertexUniforms)));
     scaleUniforms.reset(uniformBuffer(sizeof(ScaleUniforms)));
 
@@ -127,6 +133,7 @@ RtgPicture::resize()
     const bool sameRaw = pixels && pixels->pixelSize() == rawSize && pixels->format() == format;
     if (sameRaw && picture->pixelSize() == newSize) return;
 
+    lastMode.reset();
     pixels.reset(rhi->newTexture(format, rawSize));
     picture.reset(rhi->newTexture(QRhiTexture::RGBA8, newSize, 1,
                                   QRhiTexture::UsedWithLoadStore | QRhiTexture::UsedAsTransferSource));
@@ -138,7 +145,8 @@ RtgPicture::resize()
         Binding::sampledTexture(1, Binding::ComputeStage, palette.get(), nearest.get()),
         Binding::sampledTexture(2, Binding::ComputeStage, cursor.get(), nearest.get()),
         Binding::imageStore(3, Binding::ComputeStage, picture.get(), 0),
-        Binding::uniformBuffer(4, Binding::ComputeStage, decodeUniforms.get())
+        Binding::uniformBuffer(4, Binding::ComputeStage, decodeUniforms.get()),
+        Binding::uniformBufferWithDynamicOffset(5, Binding::ComputeStage, areaUniforms.get(), sizeof(AreaUniforms))
     });
     decodeBindings->create();
 
@@ -149,6 +157,42 @@ RtgPicture::resize()
         Binding::uniformBuffer(2, Binding::FragmentStage, scaleUniforms.get())
     });
     scaleBindings->create();
+}
+
+// Determines what has changed. Must be called before the palette is uploaded
+QList<QRect>
+RtgPicture::modifiedAreas() const
+{
+    const QRect all({ 0, 0 }, size());
+    const auto &mode = frame.mode;
+    const bool indexed = mode.format == RtgFormat::PLANAR4 || mode.format == RtgFormat::CLUT8;
+    if (frame.fresh || !staticsValid || lastMode != mode || (indexed && lastPalette != frame.palette)) return { all };
+
+    // Combine rows that are close to each other, until there is room for the mouse pointer
+    QList<QRect> result;
+    for (int gap = 16; ; gap *= 2) {
+
+        result.clear();
+        for (const auto &[first, count, addr] : frame.changes) {
+            const QRect rows = QRect(0, first * mode.repeat, all.width(), count * mode.repeat) & all;
+            if (rows.isEmpty()) continue;
+            if (!result.isEmpty() && rows.top() >= result.last().top() && rows.top() <= result.last().bottom() + gap) {
+                result.last() |= rows;
+            } else {
+                result.append(rows);
+            }
+        }
+        if (result.size() <= maxAreas - 2) break;
+    }
+
+    // The pointer disappears from the old position and shows up at the new one
+    if (lastCursor != frame.cursor) {
+        for (const auto *pointer : { &lastCursor, &frame.cursor }) {
+            const QRect rect = QRect(pointer->x, pointer->y, pointer->size, pointer->size) & all;
+            if (pointer->visible && !rect.isEmpty()) result.append(rect);
+        }
+    }
+    return result;
 }
 
 void
@@ -190,8 +234,6 @@ RtgPicture::upload(QRhiResourceUpdateBatch *batch)
     staticsValid = true;
 
     DecodeUniforms uniforms = {};
-    uniforms.size[0] = frame.mode.width;
-    uniforms.size[1] = frame.mode.height;
     uniforms.format = qint32(frame.mode.format);
     uniforms.repeat = frame.mode.repeat;
     uniforms.cursor[0] = pointer.x;
@@ -260,18 +302,37 @@ RtgPicture::convert(QRhiCommandBuffer *cb)
     const QSize area = size();
     const bool direct = frame.direct && !frame.changes.empty();
     if (area.isEmpty()) {
+        lastMode.reset();
+        areas.clear();
         if (direct) storage->release();
         return;
     }
     if (direct) storage->record(cb, pixels.get(), rawFormat(frame.mode.format).second, frame);
 
+    areas = modifiedAreas();
+    lastMode = frame.mode;
+    lastCursor = frame.cursor;
+
     auto *batch = rhi->nextResourceUpdateBatch();
     upload(batch);
 
+    const auto stride = quint32(rhi->ubufAligned(sizeof(AreaUniforms)));
+    for (int i = 0; i < areas.size(); i++) {
+        const QRect &rect = areas[i];
+        const AreaUniforms uniforms = {
+            { rect.x(), rect.y() }, { rect.x() + rect.width(), rect.y() + rect.height() }
+        };
+        batch->updateDynamicBuffer(areaUniforms.get(), quint32(i) * stride, sizeof(uniforms), &uniforms);
+    }
+    if (areas.isEmpty()) { cb->resourceUpdate(batch); return; }
+
     cb->beginComputePass(batch);
     cb->setComputePipeline(decodePipeline.get());
-    cb->setShaderResources(decodeBindings.get());
-    cb->dispatch((area.width() + localSize - 1) / localSize, (area.height() + localSize - 1) / localSize, 1);
+    for (int i = 0; i < areas.size(); i++) {
+        const QRhiCommandBuffer::DynamicOffset offset(5, quint32(i) * stride);
+        cb->setShaderResources(decodeBindings.get(), 1, &offset);
+        cb->dispatch((areas[i].width() + localSize - 1) / localSize, (areas[i].height() + localSize - 1) / localSize, 1);
+    }
     cb->endComputePass();
 }
 

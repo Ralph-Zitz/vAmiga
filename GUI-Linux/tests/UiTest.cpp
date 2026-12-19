@@ -468,6 +468,100 @@ private Q_SLOTS:
         QTRY_VERIFY(machine->powered());
     }
 
+    // Checks that converting the modified areas yields the same picture as starting over
+    void cardChanges()
+    {
+        QRhiGles2InitParams params;
+        params.format.setVersion(4, 3);
+        params.format.setProfile(QSurfaceFormat::CoreProfile);
+        const std::unique_ptr<QOffscreenSurface> surface(QRhiGles2InitParams::newFallbackSurface(params.format));
+        params.fallbackSurface = surface.get();
+        const std::unique_ptr<QRhi> gl(QRhi::create(QRhi::OpenGLES2, &params));
+
+        QVulkanInstance instance;
+        std::unique_ptr<QRhi> vulkan;
+        if (QGuiApplication::platformName() != "offscreen") {
+            instance.setExtensions(QRhiVulkanInitParams::preferredInstanceExtensions());
+            QRhiVulkanInitParams vkParams;
+            vkParams.inst = &instance;
+            if (instance.create()) vulkan.reset(QRhi::create(QRhi::Vulkan, &vkParams));
+        }
+        auto *rhi = vulkan ? vulkan.get() : gl.get();
+        if (!rhi || !rhi->isFeatureSupported(QRhi::Compute)) QSKIP("The GPU is not available");
+
+        const std::unique_ptr<QRhiTexture> texture(rhi->newTexture(QRhiTexture::RGBA8, { 333, 222 }, 1,
+                                                                   QRhiTexture::RenderTarget));
+        QVERIFY(texture->create());
+        const std::unique_ptr<QRhiTextureRenderTarget> target(rhi->newTextureRenderTarget({ texture.get() }));
+        const std::unique_ptr<QRhiRenderPassDescriptor> pass(target->newCompatibleRenderPassDescriptor());
+        target->setRenderPassDescriptor(pass.get());
+        QVERIFY(target->create());
+
+        u32 seed = 1;
+        const auto random = [&](int n) { seed = seed * 1664525 + 1013904223; return int((seed >> 8) % u32(n)); };
+        RtgPicture partial, complete;
+        partial.build(rhi, target.get());
+        complete.build(rhi, target.get());
+        RtgFrame frame;
+        int reduced = 0;
+
+        for (int round = 0; round < 400; round++) {
+
+            frame.nr++;
+            frame.changes.clear();
+            const bool restart = round % 25 == 0;
+            if (restart) {
+                frame.mode.format = RtgFormat(1 + random(int(RtgFormatEnum::maxVal)));
+                frame.mode.width = 8 * (1 + random(40));
+                frame.mode.height = 1 + random(600);
+                frame.mode.repeat = 1 + random(2);
+                frame.rowBytes = rtgBytes(frame.mode.format, frame.mode.width);
+                frame.data.assign(size_t(frame.rowBytes * frame.mode.rows()), 0);
+                frame.changes = { { 0, frame.mode.rows() } };
+            } else if (random(3)) {
+                for (int row = random(60), i = random(40); i > 0 && row < frame.mode.rows(); i--, row += 1 + random(80)) {
+                    const int count = std::min(1 + random(5), frame.mode.rows() - row);
+                    frame.changes.push_back({ row, count });
+                    row += count;
+                }
+            }
+            for (const auto &[first, count, addr] : frame.changes) {
+                for (isize i = first * frame.rowBytes; i < (first + count) * frame.rowBytes; i++) frame.data[size_t(i)] = u8(random(256));
+            }
+            if (restart || random(10) == 0) for (auto &color : frame.palette) color = 0xFF000000 | u32(random(1 << 24));
+            if (random(2)) {
+                auto &cursor = frame.cursor;
+                cursor.visible = random(4);
+                cursor.size = random(2) ? 32 : 64;
+                cursor.x = random(frame.mode.width + 80) - 60;
+                cursor.y = random(frame.mode.height + 80) - 60;
+                cursor.invert = random(2);
+                for (auto &color : cursor.color) color = u32(random(1 << 24));
+                if (random(4) == 0) for (auto &pixel : cursor.pixels) pixel = u8(random(4));
+            }
+
+            // The second picture is created from scratch
+            auto all = frame;
+            all.fresh = true;
+            all.changes = { { 0, frame.mode.rows() } };
+            QRhiCommandBuffer *cb = nullptr;
+            QRhiReadbackResult result[2];
+            QCOMPARE(rhi->beginOffscreenFrame(&cb), QRhi::FrameOpSuccess);
+            partial.convert(cb, frame);
+            complete.convert(cb, all);
+            auto *batch = rhi->nextResourceUpdateBatch();
+            batch->readBackTexture(QRhiReadbackDescription(partial.texture()), &result[0]);
+            batch->readBackTexture(QRhiReadbackDescription(complete.texture()), &result[1]);
+            cb->resourceUpdate(batch);
+            rhi->endOffscreenFrame();
+            QVERIFY(!result[0].data.isEmpty());
+            QVERIFY2(result[0].data == result[1].data, qPrintable(QString("Round %1").arg(round)));
+            QVERIFY(partial.convertedAreas().size() <= 16);
+            reduced += partial.convertedAreas() != complete.convertedAreas();
+        }
+        QVERIFY(reduced > 200);
+    }
+
     // Lets the GPU fetch rows from the video memory on its own
     void cardUpload()
     {
