@@ -12,6 +12,7 @@
 #include "ZorroBoard.h"
 #include "CirrusVGA.h"
 #include "RtgDisplay.h"
+#include "VirtualGfx.h"
 #include "utl/wrappers.h"
 
 namespace vamiga {
@@ -22,6 +23,10 @@ namespace vamiga {
  * video memory and is emulated by this class. The second one provides the
  * registers (see RtgRegisters). Both boards are configured independently by
  * Kickstart.
+ *
+ * The virtual card is made up of two boards, too. The first one is a Zorro III
+ * board which solely consists of video memory. The second one contains a Rom
+ * with a Picasso96 driver that forwards all requests to class VirtualGfx.
  *
  * The card contains a monitor switch. If it is turned on, the card drives the
  * monitor. Otherwise, the monitor displays the native video signal.
@@ -38,7 +43,8 @@ class RtgCard final : public ZorroBoard {
 
     Options options = {
 
-        Opt::RTG_CARD
+        Opt::RTG_CARD,
+        Opt::RTG_VRAM
     };
 
     // Current configuration
@@ -57,8 +63,14 @@ private:
     // Video memory
     VideoMemory vram;
 
-    // Graphics chip
+    // Graphics chip of the Picasso II+
     CirrusVGA chip { CirrusVGA::GD5428, vram };
+
+    // Graphics chip of the virtual card
+    VirtualGfx gfx { mem, cpu, vram };
+
+    // Result of the latest command sent to the virtual card
+    u32 result = 0;
 
     // Monitor switch
     bool monitor = false;
@@ -92,7 +104,9 @@ public:
 
             CLONE(vram)
             CLONE(chip)
+            CLONE(gfx)
         }
+        CLONE(result)
         CLONE(monitor)
         CLONE(irqEnable)
         CLONE(irqPending)
@@ -128,6 +142,7 @@ private:
         worker
 
         << config.model
+        << config.vram
         << baseAddr
         << state
         << monitor
@@ -139,9 +154,11 @@ private:
 
         if (config.model != RtgCardModel::NONE) {
 
-            worker << vram.data;
+            vram.serialize(worker);
             chip.serialize(worker);
+            gfx.serialize(worker);
         }
+        worker << result;
 
     } SERIALIZERS(serialize);
 
@@ -173,16 +190,19 @@ public:
 public:
 
     virtual bool pluggedIn() const override      { return config.model != RtgCardModel::NONE; }
-    virtual isize pages() const override         { return 0x20; }
-    virtual u8 type() const override             { return ERT_ZORROII | ERTF_CHAINEDCONFIG; }
-    virtual u8 product() const override          { return 11; }
+    virtual isize pages() const override         { return vramSize() / KB(64); }
+    virtual u8 type() const override             { return isVirtual() ? ERT_ZORROIII : (ERT_ZORROII | ERTF_CHAINEDCONFIG); }
+    virtual u8 product() const override          { return isVirtual() ? 0x69 : 11; }
     virtual u8 flags() const override            { return 0x00; }
-    virtual u16 manufacturer() const override    { return 2167; }
+    virtual u16 manufacturer() const override    { return isVirtual() ? 0x07B9 : 2167; }
     virtual u32 serialNumber() const override    { return 0x00100000; }
     virtual u16 initDiagVec() const override     { return 0x0; }
-    virtual string vendorName() const override   { return "Village Tronic"; }
-    virtual string productName() const override  { return "Picasso II+ (Memory)"; }
+    virtual string vendorName() const override   { return isVirtual() ? "VAMIGA" : "Village Tronic"; }
+    virtual string productName() const override  { return isVirtual() ? "Virtual graphics card (Memory)" : "Picasso II+ (Memory)"; }
     virtual string revisionName() const override { return "1.0"; }
+
+    // The virtual card only requires a CPU with a 32 bit address bus
+    bool supported() const override;
 
 private:
 
@@ -207,8 +227,70 @@ public:
     // Checks whether the card drives the monitor
     bool isActive() const { return monitor; }
 
+    // Checks whether the virtual card is in use
+    bool isVirtual() const { return config.model == RtgCardModel::VIRTUAL; }
+
+    // Returns the size of the video memory of the selected card
+    isize vramSize() const { return isVirtual() ? MB(config.vram) : MB(2); }
+
     // Draws a reduced picture. Returns false if the card doesn't show anything
     bool drawThumbnail(struct Thumbnail &image) const;
+
+
+private:
+
+    // Reads the state of the graphics chip
+    RtgMode getMode() const { return isVirtual() ? gfx.getMode() : chip.getMode(); }
+    std::array<u32, 256> getPalette() const { return isVirtual() ? gfx.getPalette() : chip.getPalette(); }
+    double refreshRate() const { return isVirtual() ? gfx.refreshRate() : chip.refreshRate(); }
+
+
+    //
+    // Accessing the video memory of the virtual card (called by Memory)
+    //
+
+public:
+
+    bool mappedInVram(u32 addr) const
+    {
+        return addr - baseAddr < u32(vram.size()) && state == BoardState::ACTIVE && isVirtual();
+    }
+
+    // The caller has checked the address of the first byte
+    u8 readVram8(u32 addr) const { return vram.ptr()[addr - baseAddr]; }
+    u16 readVram16(u32 addr) const { return fits(addr, 2) ? R16BE(vram.ptr() + (addr - baseAddr)) : 0; }
+    u32 readVram32(u32 addr) const { return fits(addr, 4) ? R32BE(vram.ptr() + (addr - baseAddr)) : 0; }
+    void writeVram8(u32 addr, u8 value)
+    {
+        vram.ptr()[addr - baseAddr] = value; vram.touch(addr - baseAddr);
+    }
+    void writeVram16(u32 addr, u16 value)
+    {
+        if (fits(addr, 2)) { W16BE(vram.ptr() + (addr - baseAddr), value); vram.touch(addr - baseAddr, 2); }
+    }
+    void writeVram32(u32 addr, u32 value)
+    {
+        if (fits(addr, 4)) { W32BE(vram.ptr() + (addr - baseAddr), value); vram.touch(addr - baseAddr, 4); }
+    }
+
+private:
+
+    bool fits(u32 addr, isize bytes) const { return isize(addr - baseAddr) + bytes <= vram.size(); }
+
+
+    //
+    // Accessing the register board of the virtual card
+    //
+
+public:
+
+    // Reading from the command area executes a command
+    u16 peekVirtual16(u32 addr);
+    u8 spypeekVirtual8(u32 addr) const;
+
+private:
+
+    u32 execute(u32 command);
 
 
     //
@@ -256,7 +338,8 @@ private:
 /* Register board of a graphics card
  *
  * The board is located in the Zorro II I/O area. It provides the VGA ports, the
- * monitor switch, and the interrupt switch.
+ * monitor switch, and the interrupt switch. In case of the virtual card, it
+ * provides the driver and the command area.
  */
 class RtgRegisters final : public ZorroBoard {
 
@@ -315,18 +398,19 @@ public:
 
     virtual bool pluggedIn() const override;
     virtual isize pages() const override         { return 1; }
-    virtual u8 type() const override             { return ERT_ZORROII; }
-    virtual u8 product() const override          { return 12; }
+    virtual u8 type() const override;
+    virtual u8 product() const override;
     virtual u8 flags() const override            { return 0x00; }
-    virtual u16 manufacturer() const override    { return 2167; }
+    virtual u16 manufacturer() const override;
     virtual u32 serialNumber() const override    { return 0x00100000; }
-    virtual u16 initDiagVec() const override     { return 0x0; }
-    virtual string vendorName() const override   { return "Village Tronic"; }
-    virtual string productName() const override  { return "Picasso II+ (Registers)"; }
+    virtual u16 initDiagVec() const override;
+    virtual string vendorName() const override;
+    virtual string productName() const override;
     virtual string revisionName() const override { return "1.0"; }
 
 private:
 
+    bool supported() const override;
     void updateMemSrcTables() override;
 
     u8 peek8(u32 addr) override;

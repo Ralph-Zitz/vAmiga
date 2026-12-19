@@ -89,7 +89,7 @@ public:
     bool zorro3() const { return (type() & 0xC0) == ERT_ZORROIII; }
 
     // Checks whether the system provides the bus this board requires
-    bool supported() const;
+    virtual bool supported() const;
 
     // Checks whether the CPU may cache the board's address space (CIIN)
     virtual bool cacheable() const { return false; }

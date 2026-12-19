@@ -5,5 +5,6 @@ target_sources(VACore PRIVATE
 CirrusVGA.cpp
 RtgCard.cpp
 RtgDisplay.cpp
+VirtualGfx.cpp
 
 )

@@ -27,7 +27,7 @@ pageOptions(const QString &page)
             { Opt::AMIGA_VIDEO_FORMAT, {} }, { Opt::CPU_REVISION, {} }, { Opt::CPU_COPROCESSOR, {} },
             { Opt::CPU_OVERCLOCKING, {} }, { Opt::AGNUS_REVISION, {} }, { Opt::DENISE_REVISION, {} },
             { Opt::CIA_REVISION, ports }, { Opt::MOBO_MODEL, {} }, { Opt::RTC_MODEL, {} },
-            { Opt::RTG_CARD, {} } } },
+            { Opt::RTG_CARD, {} }, { Opt::RTG_VRAM, {} } } },
 
         { "memory", {
             { Opt::MEM_CHIP_RAM, {} }, { Opt::MEM_SLOW_RAM, {} }, { Opt::MEM_FAST_RAM, {} },
@@ -359,9 +359,14 @@ Machine::describeModel(QSet<int> &warnings) const
                                      { Opt::MEM_MOBO_RAM, "Motherboard RAM" }, { Opt::MEM_Z3_RAM, "Zorro III RAM" } }) {
         if (value(opt) > 0) result << QString("%1 %2").arg(memorySize(value(opt)), name);
     }
-    if (RtgCardModel(value(Opt::RTG_CARD)) == RtgCardModel::PICASSO2P) {
-        if (cardConflict()) warnings.insert(int(result.size()));
-        result << (cardConflict() ? "Picasso II+ graphics card (no room, reduce Fast RAM to 4 MB)" : "Picasso II+ graphics card");
+    if (const auto card = RtgCardModel(value(Opt::RTG_CARD)); card != RtgCardModel::NONE) {
+        const bool problem = !cardProblem().isEmpty();
+        if (problem) warnings.insert(int(result.size()));
+        if (card == RtgCardModel::PICASSO2P) {
+            result << (problem ? "Picasso II+ graphics card (no room, reduce Fast RAM to 4 MB)" : "Picasso II+ graphics card");
+        } else {
+            result << QString("Virtual graphics card, %1 MB").arg(value(Opt::RTG_VRAM)) + (problem ? " (needs a 68020 or better)" : "");
+        }
     }
 
     for (const auto &[type, name] : { std::pair(FloppyDriveType::DD_35, "3.5″ floppy drive"),
@@ -382,11 +387,23 @@ Machine::describeModel(QSet<int> &warnings) const
     return result;
 }
 
-// The card and the Fast RAM have to share the address space of Zorro II
-bool
-Machine::cardConflict() const
+// Explains why the Amiga can't make use of the selected graphics card
+QString
+Machine::cardProblem() const
 {
-    return RtgCardModel(emu->get(Opt::RTG_CARD)) == RtgCardModel::PICASSO2P && emu->get(Opt::MEM_FAST_RAM) > 4096;
+    const auto card = RtgCardModel(emu->get(Opt::RTG_CARD));
+    const auto cpu = CPURev(emu->get(Opt::CPU_REVISION));
+
+    // The card and the Fast RAM have to share the address space of Zorro II
+    if (card == RtgCardModel::PICASSO2P && emu->get(Opt::MEM_FAST_RAM) > 4096) {
+        return "There is no room for the card. It shares an address range with Fast RAM, which must not exceed 4 MB.";
+    }
+    // The video memory is located outside the 24 bit address space
+    if (card == RtgCardModel::VIRTUAL &&
+        (cpu == CPURev::M68000 || cpu == CPURev::M68010 || cpu == CPURev::M68EC020)) {
+        return "The processor can't reach the card. It needs a 68020 or better. The 68EC020 doesn't suffice.";
+    }
+    return {};
 }
 
 QStringList

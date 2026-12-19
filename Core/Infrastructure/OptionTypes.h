@@ -236,6 +236,7 @@ enum class Opt : long
     
     // Expansion boards
     RTG_CARD,               ///< Graphics card
+    RTG_VRAM,               ///< Video memory of the virtual graphics card in MB
     DIAG_BOARD,             ///< Diagnose board
     
     // Remote servers
@@ -440,6 +441,7 @@ struct OptEnum : utl::Reflectable<OptEnum, Opt>
             case Opt::AUD_FASTPATH:             return "AUD.FASTPATH";
                 
             case Opt::RTG_CARD:                 return "RTG.CARD";
+            case Opt::RTG_VRAM:                 return "RTG.VRAM";
             case Opt::DIAG_BOARD:               return "DIAG_BOARD";
                 
             case Opt::SRV_ENABLE:               return "SRV.ENABLE";
@@ -639,6 +641,7 @@ struct OptEnum : utl::Reflectable<OptEnum, Opt>
             case Opt::AUD_FASTPATH:             return "Boost performance";
                 
             case Opt::RTG_CARD:                 return "Graphics card";
+            case Opt::RTG_VRAM:                 return "Graphics card memory";
             case Opt::DIAG_BOARD:               return "Diagnose board";
                 
             case Opt::SRV_ENABLE:               return "Server enable status";

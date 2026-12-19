@@ -13,6 +13,8 @@
 #include "Snapshot.h"
 #include "Memory.h"
 #include "Paula.h"
+#include "CPU.h"
+#include "VirtualCardRom.h"
 #include "utl/io.h"
 #include <cmath>
 
@@ -38,7 +40,7 @@ RtgCard::_dump(Category category, std::ostream &os) const
 
     if (category == Category::State && pluggedIn()) {
 
-        auto mode = chip.getMode();
+        auto mode = getMode();
 
         os << tab("Monitor");
         os << bol(monitor, "Graphics card", "Native video") << std::endl;
@@ -53,14 +55,14 @@ RtgCard::_dump(Category category, std::ostream &os) const
         os << tab("Refresh rate");
         os << flt(mode.refresh) << " Hz" << std::endl;
         os << tab("Interrupt");
-        os << bol(irqEnable && chip.irqEnabled(), "enabled", "disabled") << std::endl;
+        os << bol(irqEnable && !isVirtual() && chip.irqEnabled(), "enabled", "disabled") << std::endl;
     }
 }
 
 void
 RtgCard::_didReset(bool hard)
 {
-    if (hard) vram.init(pluggedIn() ? MB(2) : 0);
+    if (hard) vram.init(pluggedIn() ? vramSize() : 0);
 
     // Return to autoconfig state
     state = pluggedIn() ? BoardState::AUTOCONF : BoardState::SHUTUP;
@@ -76,7 +78,7 @@ RtgCard::_didReset(bool hard)
 
     if (pluggedIn()) {
 
-        chip.reset();
+        isVirtual() ? gfx.reset() : chip.reset();
         agnus.scheduleRel<SLOT_RTG>(frameCycles, RTG_VBLANK);
 
     } else {
@@ -89,7 +91,7 @@ void
 RtgCard::_didLoad()
 {
     vram.touchAll();
-    chip.updateBanks();
+    if (!isVirtual() && pluggedIn()) chip.updateBanks();
     updateDisplay();
 }
 
@@ -99,6 +101,7 @@ RtgCard::getOption(Opt option) const
     switch (option) {
 
         case Opt::RTG_CARD: return (i64)config.model;
+        case Opt::RTG_VRAM: return (i64)config.vram;
 
         default:
             fatalError;
@@ -120,6 +123,16 @@ RtgCard::checkOption(Opt opt, i64 value)
             }
             return;
 
+        case Opt::RTG_VRAM:
+
+            if (!isPoweredOff()) {
+                throw CoreError(CoreError::OPT_LOCKED);
+            }
+            if (value != 16 && value != 32 && value != 64 && value != 128 && value != 256) {
+                throw CoreError(CoreError::OPT_INV_ARG, "16, 32, 64, 128, 256");
+            }
+            return;
+
         default:
             throw CoreError(CoreError::OPT_UNSUPPORTED);
     }
@@ -135,9 +148,20 @@ RtgCard::setOption(Opt option, i64 value)
             config.model = RtgCardModel(value);
             return;
 
+        case Opt::RTG_VRAM:
+
+            config.vram = isize(value);
+            return;
+
         default:
             fatalError;
     }
+}
+
+bool
+RtgCard::supported() const
+{
+    return !isVirtual() || cpu.getAddrMask() == 0xFFFFFFFF;
 }
 
 void
@@ -145,6 +169,9 @@ RtgCard::updateMemSrcTables()
 {
     // Only proceed if this board has been configured
     if (state != BoardState::ACTIVE || baseAddr == 0) return;
+
+    // The virtual card is located outside the 24 bit address space
+    if (isVirtual()) return;
 
     /* Some versions of AROS assign an address range that overlaps with the Fast
      * RAM. In this case, the board that has been configured first wins.
@@ -165,7 +192,7 @@ RtgCard::cacheInfo() const
     result.memAddr = baseAddr;
     result.regAddr = rtgRegisters.getBaseAddr();
     result.vramSize = vram.size();
-    result.mode = pluggedIn() ? chip.getMode() : RtgMode();
+    result.mode = pluggedIn() ? getMode() : RtgMode();
 
     return result;
 }
@@ -192,7 +219,7 @@ double
 RtgCard::beam() const
 {
     auto elapsed = double(agnus.clock - vblankStart) / double(std::max(Cycle(1), frameCycles));
-    auto result = chip.vblankStart() + elapsed;
+    auto result = (isVirtual() ? gfx.vblankStart() : chip.vblankStart()) + elapsed;
     return result - std::floor(result);
 }
 
@@ -256,6 +283,62 @@ RtgCard::pokeReg8(u32 addr, u8 value)
     }
 }
 
+/* Register board of the virtual card
+ *
+ *     $0040 - $3FFF : Rom containing the Picasso96 driver
+ *     $4000 - $40FF : Command area
+ *     $4100 - $4109 : Location and size of the video memory, status
+ *     $4200 - $7FFF : List of screen modes
+ *
+ * Reading the upper word of a long word in the command area executes a command.
+ * The lower word completes the result.
+ */
+
+u32
+RtgCard::execute(u32 command)
+{
+    if (command == VirtualGfx::SET_SWITCH) {
+
+        auto old = monitor;
+        setMonitor(u16(cpu.getD(0)) != 0);
+        return old;
+    }
+    return gfx.execute(command, baseAddr);
+}
+
+u16
+RtgCard::peekVirtual16(u32 addr)
+{
+    if (addr >= VirtualGfx::CMD && addr < VirtualGfx::CMD + 4 * VirtualGfx::COMMANDS) {
+
+        if (addr & 2) return LO_WORD(result);
+        result = execute((addr - VirtualGfx::CMD) / 4);
+        return HI_WORD(result);
+    }
+
+    // The status register indicates the vertical blank
+    if (addr == VirtualGfx::INFO + 8) return beam() >= gfx.vblankStart();
+
+    return HI_LO(spypeekVirtual8(addr), spypeekVirtual8(addr + 1));
+}
+
+u8
+RtgCard::spypeekVirtual8(u32 addr) const
+{
+    if (addr < sizeof(virtualCardRom)) return virtualCardRom[addr];
+
+    if (addr >= VirtualGfx::INFO && addr < VirtualGfx::INFO + 8) {
+
+        bool active = state == BoardState::ACTIVE;
+        auto value = !active ? 0 : (addr & 4) ? u32(vram.size()) : baseAddr;
+        return u8(value >> 8 * (3 - (addr & 3)));
+    }
+    if (addr >= VirtualGfx::MODES && addr < 0x8000) {
+        return VirtualGfx::peekModes(addr - VirtualGfx::MODES, vram.size());
+    }
+    return 0;
+}
+
 void
 RtgCard::serviceEvent()
 {
@@ -266,10 +349,10 @@ void
 RtgCard::serviceVblankEvent()
 {
     vblankStart = agnus.clock;
-    frameCycles = Cycle(double(PAL::CLK_FREQUENCY) / chip.refreshRate());
+    frameCycles = Cycle(double(PAL::CLK_FREQUENCY) / refreshRate());
     frames++;
 
-    if (chip.irqEnabled()) {
+    if (!isVirtual() && chip.irqEnabled()) {
 
         irqPending = true;
         if (irqEnable) paula.raiseIrq(IrqSource::PORTS);
@@ -286,7 +369,7 @@ RtgCard::publish()
     // In warp mode, most frames can be skipped
     if (monitor && !isRunAheadInstance() && (!emulator.isWarping() || frames % 8 == 0)) {
 
-        if (!display.publish(vram, chip.getMode(), chip.getPalette(), chip.getCursor())) {
+        if (!display.publish(vram, getMode(), getPalette(), isVirtual() ? gfx.getCursor() : chip.getCursor())) {
 
             // The GUI is busy. Try again soon instead of delaying the picture by a frame
             if (auto retry = agnus.clock + MSEC(1); retry < vblank) {
@@ -324,6 +407,48 @@ RtgRegisters::pluggedIn() const
     return rtgCard.pluggedIn();
 }
 
+bool
+RtgRegisters::supported() const
+{
+    return rtgCard.supported();
+}
+
+u8
+RtgRegisters::type() const
+{
+    return rtgCard.isVirtual() ? (ERT_ZORROII | ERTF_DIAGVALID) : ERT_ZORROII;
+}
+
+u8
+RtgRegisters::product() const
+{
+    return rtgCard.isVirtual() ? 0x6A : 12;
+}
+
+u16
+RtgRegisters::manufacturer() const
+{
+    return rtgCard.manufacturer();
+}
+
+u16
+RtgRegisters::initDiagVec() const
+{
+    return rtgCard.isVirtual() ? 0x40 : 0x0;
+}
+
+string
+RtgRegisters::vendorName() const
+{
+    return rtgCard.vendorName();
+}
+
+string
+RtgRegisters::productName() const
+{
+    return rtgCard.isVirtual() ? "Virtual graphics card (Driver)" : "Picasso II+ (Registers)";
+}
+
 void
 RtgRegisters::updateMemSrcTables()
 {
@@ -336,12 +461,15 @@ RtgRegisters::updateMemSrcTables()
 u8
 RtgRegisters::peek8(u32 addr)
 {
+    if (rtgCard.isVirtual()) return rtgCard.spypeekVirtual8(addr & 0xFFFF);
     return rtgCard.peekReg8(addr & 0xFFFF);
 }
 
 u16
 RtgRegisters::peek16(u32 addr)
 {
+    if (rtgCard.isVirtual()) return rtgCard.peekVirtual16(addr & 0xFFFF);
+
     auto hi = peek8(addr);
     return HI_LO(hi, peek8(addr + 1));
 }
@@ -349,6 +477,7 @@ RtgRegisters::peek16(u32 addr)
 u8
 RtgRegisters::spypeek8(u32 addr) const
 {
+    if (rtgCard.isVirtual()) return rtgCard.spypeekVirtual8(addr & 0xFFFF);
     return rtgCard.spypeekReg8(addr & 0xFFFF);
 }
 
@@ -361,7 +490,7 @@ RtgRegisters::spypeek16(u32 addr) const
 void
 RtgRegisters::poke8(u32 addr, u8 value)
 {
-    rtgCard.pokeReg8(addr & 0xFFFF, value);
+    if (!rtgCard.isVirtual()) rtgCard.pokeReg8(addr & 0xFFFF, value);
 }
 
 void
@@ -379,10 +508,10 @@ RtgCard::drawThumbnail(Thumbnail &image) const
 {
     constexpr isize maxWidth = HPIXELS / 2, maxHeight = VPIXELS;
 
-    auto mode = chip.getMode();
+    auto mode = getMode();
     if (mode.format == RtgFormat::NONE) return false;
 
-    auto palette = chip.getPalette();
+    auto palette = getPalette();
 
     // Keep the aspect ratio
     auto square = double(mode.width) * mode.repeat;

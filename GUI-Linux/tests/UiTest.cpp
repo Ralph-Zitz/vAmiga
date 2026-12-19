@@ -394,6 +394,41 @@ private Q_SLOTS:
         }
     }
 
+    // Configures the virtual card and reads the Rom of its driver
+    void virtualCard()
+    {
+        auto *core = machine->core().get();
+        const auto cpu = core->get(Opt::CPU_REVISION), fast = core->get(Opt::MEM_FAST_RAM);
+
+        machine->powerOff();
+        QTRY_VERIFY(!machine->powered());
+        machine->setOption("MEM.FAST_RAM", 8192);
+        machine->setOption("RTG.CARD", 2);
+        machine->setOption("RTG.VRAM", 128);
+        machine->setOption("CPU.REVISION", 2);
+        QTRY_VERIFY(!machine->property("cardProblem").toString().isEmpty());
+        machine->setOption("CPU.REVISION", 3);
+        QTRY_VERIFY(machine->property("cardProblem").toString().isEmpty());
+
+        machine->togglePower();
+        machine->setOption("AMIGA.WARP_MODE", 2);
+        QTRY_VERIFY_WITH_TIMEOUT(core->rtgCard.getInfo().mapped && core->rtgCard.getInfo().regAddr, 60000);
+        machine->setOption("AMIGA.WARP_MODE", 1);
+
+        const auto info = core->rtgCard.getInfo();
+        QCOMPARE(info.vramSize, 128 * 1024 * 1024);
+        QVERIFY(info.memAddr >= 0x1000000 && !info.active);
+
+        machine->powerOff();
+        QTRY_VERIFY(!machine->powered());
+        machine->setOption("RTG.CARD", 0);
+        machine->setOption("RTG.VRAM", 64);
+        machine->setOption("CPU.REVISION", int(cpu));
+        machine->setOption("MEM.FAST_RAM", int(fast));
+        machine->togglePower();
+        QTRY_VERIFY(machine->powered());
+    }
+
     // Lets the Picasso II+ draw a picture
     void graphicsCard()
     {
@@ -406,9 +441,9 @@ private Q_SLOTS:
         QTRY_VERIFY(!machine->powered());
         machine->setOption("MEM.FAST_RAM", 8192);
         machine->setOption("RTG.CARD", 1);
-        QTRY_VERIFY(machine->property("cardConflict").toBool());
+        QTRY_VERIFY(!machine->property("cardProblem").toString().isEmpty());
         machine->setOption("MEM.FAST_RAM", 4096);
-        QTRY_VERIFY(!machine->property("cardConflict").toBool());
+        QTRY_VERIFY(machine->property("cardProblem").toString().isEmpty());
 
         // With 4 MB, AROS places the card on top of the Fast RAM, where it is out of reach
         machine->setOption("MEM.FAST_RAM", 2048);

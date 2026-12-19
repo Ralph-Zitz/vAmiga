@@ -85,7 +85,12 @@ core's MIDI component is not registered in class `Amiga`. This has been left as 
       Workbench 3.2.3 (A1200, 800 x 600 in 24 bits)
 - [x] All screen modes of the chip in 4 to 32 bits, converted and scaled by the GPU
 - [x] Automatic switching between the card and the native video, screenshots, snapshots
-- [ ] Virtual card for high resolutions
+- [x] Virtual card (Zorro III, 16 to 256 MB) with a Picasso96 driver in its ROM, up to
+      5120 x 2880 in 8 to 32 bits, tested with Workbench 3.2.3 on an A1200 and an A4000
+- [x] Fills, copies, text, patterns and planar images of the virtual card are drawn by
+      the emulator
+
+The driver is written in assembler. `Core/Components/Rtg/VirtualCardRom.sh` rebuilds it.
 
 The card lives in `Core/Components/Rtg`. Run-ahead has no effect on its picture.
 While it drives the monitor, Denise draws nothing, which saves about 20 percent of the
@@ -96,6 +101,7 @@ Other changes in the core:
   are rejected, and the macOS app can't open new ones.
 - The RESET instruction of the CPU puts all expansion boards back into autoconfig state.
   Before, they stayed in the memory map, which led to overlapping boards after a reboot.
+- Run-ahead copies the Zorro III RAM. It was left out before, which led to a crash.
 - Boards can be shut up by Kickstart if there is no room for them.
 
 ## Differences that will remain

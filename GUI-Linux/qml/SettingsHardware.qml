@@ -57,14 +57,16 @@ SettingsPage {
             columns: 2
             columnSpacing: 12
             Label { text: "Graphics card:" }
-            OptionCombo { machine: page.machine; option: "RTG.CARD"; choices: [{ text: "None", value: 0 }, { text: "Picasso II+ (2 MB)", value: 1 }]; enabled: !page.machine.powered }
+            OptionCombo { id: card; machine: page.machine; option: "RTG.CARD"; choices: [{ text: "None", value: 0 }, { text: "Picasso II+ (2 MB)", value: 1 }, { text: "Virtual (high resolutions)", value: 2 }]; enabled: !page.machine.powered }
+            Label { text: "Video memory:"; visible: vram.visible }
+            OptionCombo { id: vram; visible: card.currentValue === 2; machine: page.machine; option: "RTG.VRAM"; choices: [{ text: "16 MB", value: 16 }, { text: "32 MB", value: 32 }, { text: "64 MB", value: 64 }, { text: "128 MB", value: 128 }, { text: "256 MB", value: 256 }]; enabled: !page.machine.powered }
             Label {
                 Layout.columnSpan: 2
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 opacity: 0.7
-                visible: page.machine.cardConflict
-                text: "There is no room for the card. It shares an address range with Fast RAM, which must not exceed 4 MB."
+                visible: text !== ""
+                text: page.machine.cardProblem
             }
         }
     }

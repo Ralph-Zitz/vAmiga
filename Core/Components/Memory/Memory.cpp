@@ -947,6 +947,7 @@ Memory::getHiMemSrc(u32 addr) const
 
     // Zorro III boards (checking the RAM expansion first speeds up the common case)
     if (z3RamExpansion.mappedInRam(addr)) return MemSrc::ZOR3;
+    if (rtgCard.mappedInVram(addr)) return MemSrc::ZOR3;
     if (zorro.zorro3Device(addr)) return MemSrc::ZOR3;
 
     // Zorro III auto config space (unused, see ZorroManager)
@@ -1402,6 +1403,7 @@ Memory::peek8 <Accessor::CPU, MemSrc::ZOR3> (u32 addr)
         metrics.value.fastReads.raw++;
         return READ_Z3_8(addr);
     }
+    if (rtgCard.mappedInVram(addr)) return rtgCard.readVram8(addr);
     dataBus = u16(zorro.peek8(addr));
     return u8(dataBus);
 }
@@ -1414,6 +1416,7 @@ Memory::peek16 <Accessor::CPU, MemSrc::ZOR3> (u32 addr)
         metrics.value.fastReads.raw++;
         return READ_Z3_16(addr);
     }
+    if (rtgCard.mappedInVram(addr)) return rtgCard.readVram16(addr);
     dataBus = zorro.peek16(addr);
     return dataBus;
 }
@@ -1426,6 +1429,7 @@ Memory::peek32 <Accessor::CPU, MemSrc::ZOR3> (u32 addr)
         metrics.value.fastReads.raw++;
         return READ_Z3_32(addr);
     }
+    if (rtgCard.mappedInVram(addr)) return rtgCard.readVram32(addr);
     auto result = zorro.peek32(addr);
     dataBus = LO_WORD(result);
     return result;
@@ -1435,6 +1439,7 @@ template<> u16
 Memory::spypeek16 <Accessor::CPU, MemSrc::ZOR3> (u32 addr) const
 {
     if (z3RamExpansion.mappedInRam(addr)) return READ_Z3_16(addr);
+    if (rtgCard.mappedInVram(addr)) return rtgCard.readVram16(addr);
     return zorro.spypeek16(addr);
 }
 
@@ -2314,6 +2319,7 @@ Memory::poke8 <Accessor::CPU, MemSrc::ZOR3> (u32 addr, u8 value)
         WRITE_Z3_8(addr, value);
         return;
     }
+    if (rtgCard.mappedInVram(addr)) { rtgCard.writeVram8(addr, value); return; }
     dataBus = value;
     zorro.poke8(addr, value);
 }
@@ -2327,6 +2333,7 @@ Memory::poke16 <Accessor::CPU, MemSrc::ZOR3> (u32 addr, u16 value)
         WRITE_Z3_16(addr, value);
         return;
     }
+    if (rtgCard.mappedInVram(addr)) { rtgCard.writeVram16(addr, value); return; }
     dataBus = value;
     zorro.poke16(addr, value);
 }
@@ -2340,6 +2347,7 @@ Memory::poke32 <Accessor::CPU, MemSrc::ZOR3> (u32 addr, u32 value)
         WRITE_Z3_32(addr, value);
         return;
     }
+    if (rtgCard.mappedInVram(addr)) { rtgCard.writeVram32(addr, value); return; }
     dataBus = LO_WORD(value);
     zorro.poke32(addr, value);
 }

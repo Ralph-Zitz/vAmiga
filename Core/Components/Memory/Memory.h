@@ -293,6 +293,7 @@ public:
         CLONE(slowAllocator)
         CLONE(fastAllocator)
         CLONE(moboAllocator)
+        CLONE(z3Allocator)
 
         CLONE(womIsLocked)
         CLONE_ARRAY(cpuMemSrc)

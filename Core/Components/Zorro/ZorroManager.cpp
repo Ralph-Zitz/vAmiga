@@ -188,7 +188,7 @@ ZorroBoard *
 ZorroManager::mappedInDevice(u32 addr) const
 {
     for (isize i = 0; slots[i]; i++) {
-        if (slots[i]->mappedIn(addr)) return slots[i];
+        if (slots[i]->state == BoardState::ACTIVE && slots[i]->mappedIn(addr)) return slots[i];
     }
     fatalError;
 }

@@ -77,12 +77,32 @@ This requires access to `/dev/input`:
 Log in again afterwards. Note that this allows all of your programs to read the
 keyboard and the mouse.
 
-## Graphics card
+## Graphics cards
 
-A Picasso II+ can be plugged in while the Amiga is switched off (Settings, Hardware). It
-needs a driver, such as Picasso96, and Kickstart 2.0 or later. The window shows the picture
-of the card as soon as the Amiga switches over to it. The size of the picture is limited
-by the 2 MB of the card, e.g. 1600 x 1200 pixels in 256 colors.
+A graphics card can be plugged in while the Amiga is switched off (Settings, Hardware).
+The window shows the picture of the card as soon as the Amiga switches over to it.
+
+### Virtual card
+
+The virtual card offers resolutions from 320 x 200 to 5120 x 2880 pixels in 8 to 32 bits,
+limited by its video memory (16 to 256 MB). It needs
+
+- a 68020 or better (the 68EC020 of a plain A1200 can't reach the card),
+- Kickstart 3.x, and
+- Picasso96. The driver itself is part of the card and doesn't have to be installed.
+
+To set it up, copy a monitor file of Picasso96 in `Devs:Monitors` together with its icon,
+for example from `PicassoII` to `vAmigaGfx`. Select the icon, choose Information, change
+the tool type `BOARDTYPE` to `BOARDTYPE=vAmigaGfx`, and reboot. Then pick a screen mode in
+the ScreenMode preferences. Their names start with `vAmiga`.
+
+Picasso96 keeps a copy of a screen in Fast RAM. With 8 MB of Fast RAM, the limit is about
+1920 x 1080 in 24 bits. Larger screens need an A3000 or A4000 with Zorro III RAM.
+
+### Picasso II+
+
+The Picasso II+ needs a driver, such as Picasso96, and Kickstart 2.0 or later. The size of
+the picture is limited by the 2 MB of the card, e.g. 1600 x 1200 pixels in 256 colors.
 
 The card shares an address range with Fast RAM, which must not exceed 4 MB. The bundled
 AROS ROM places the card incorrectly if there are more than 2 MB.

@@ -44,7 +44,7 @@ RtgDisplay::publish(VideoMemory &vram, const RtgMode &newMode,
     if (memory.size != vram.size()) {
 
         memory.init(vram.size(), u8(0));
-        stamps.assign(vram.dirty.size(), next);
+        stamps.assign(usize(vram.pages()), next);
         vram.touchAll();
         reset = next;
         changed = true;
@@ -55,10 +55,9 @@ RtgDisplay::publish(VideoMemory &vram, const RtgMode &newMode,
 
         for (isize i = from >> shift; i <= (to - 1) >> shift; i++) {
 
-            if (!vram.dirty[i]) continue;
+            if (!vram.fetch(i)) continue;
 
             std::memcpy(memory.ptr + (i << shift), vram.ptr() + (i << shift), 1 << shift);
-            vram.dirty[i] = 0;
             stamps[i] = next;
             changed = true;
         }

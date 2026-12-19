@@ -24,13 +24,14 @@ namespace vamiga {
 enum class RtgCardModel : long
 {
     NONE,           ///< No graphics card
-    PICASSO2P       ///< Village Tronic Picasso II+
+    PICASSO2P,      ///< Village Tronic Picasso II+
+    VIRTUAL         ///< Virtual card for high resolutions
 };
 
 struct RtgCardModelEnum : utl::Reflectable<RtgCardModelEnum, RtgCardModel>
 {
     static constexpr long minVal = 0;
-    static constexpr long maxVal = long(RtgCardModel::PICASSO2P);
+    static constexpr long maxVal = long(RtgCardModel::VIRTUAL);
 
     static const char *_key(RtgCardModel value)
     {
@@ -38,6 +39,7 @@ struct RtgCardModelEnum : utl::Reflectable<RtgCardModelEnum, RtgCardModel>
 
             case RtgCardModel::NONE:        return "NONE";
             case RtgCardModel::PICASSO2P:   return "PICASSO2P";
+            case RtgCardModel::VIRTUAL:     return "VIRTUAL";
         }
         return "???";
     }
@@ -47,6 +49,7 @@ struct RtgCardModelEnum : utl::Reflectable<RtgCardModelEnum, RtgCardModel>
 
             case RtgCardModel::NONE:        return "No graphics card";
             case RtgCardModel::PICASSO2P:   return "Picasso II+ (Zorro II, 2 MB)";
+            case RtgCardModel::VIRTUAL:     return "Virtual card (Zorro III, high resolutions)";
         }
         return "???";
     }
@@ -140,6 +143,7 @@ constexpr isize rtgBytes(RtgFormat format, isize pixels)
 struct RtgCardConfig
 {
     RtgCardModel model;     ///< Emulated card
+    isize vram;             ///< Video memory of the virtual card in MB
 };
 
 /** @brief  Screen mode of the graphics card
