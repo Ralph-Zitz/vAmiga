@@ -71,7 +71,10 @@ Machine::openFile(const QUrl &url)
 void
 Machine::runScript(const QUrl &url)
 {
-    attempt(tr("The script could not be run"), [&] { emu->retroShell.execScriptAsync(fsPath(url.toLocalFile())); });
+    attempt(tr("The script could not be run"), [&] {
+        emu->retroShell.execScriptAsync(fsPath(url.toLocalFile()));
+        Q_EMIT consoleRequested(true);
+    });
 }
 
 //
@@ -578,7 +581,7 @@ Machine::takeSnapshot()
         appendSnapshot(emu->amiga.takeSnapshot(compressor));
     });
     const bool ok = !storedSnapshots.empty() && storedSnapshots.back().id != count;
-    if (ok) Q_EMIT flash();
+    if (ok) Q_EMIT flash(false);
     return ok;
 }
 

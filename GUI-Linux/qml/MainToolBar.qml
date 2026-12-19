@@ -19,7 +19,7 @@ ToolBar {
         Row {
             IconButton { symbol: "inspect"; tip: "Inspector"; onClicked: toolbar.window.showInspector() }
             IconButton { symbol: "gauge"; tip: "Dashboard (not available yet)"; enabled: false }
-            IconButton { symbol: "console"; tip: "Console (not available yet)"; enabled: false }
+            IconButton { symbol: "console"; tip: "Console"; onClicked: toolbar.window.toggleConsole() }
         }
     }
     Component {
@@ -45,7 +45,7 @@ ToolBar {
     }
     Component {
         id: keyboard
-        IconButton { symbol: "keyboard"; tip: "Virtual keyboard (not available yet)"; enabled: false }
+        IconButton { symbol: "keyboard"; tip: "Virtual keyboard"; onClicked: toolbar.window.showKeyboard(true) }
     }
     Component {
         id: controls

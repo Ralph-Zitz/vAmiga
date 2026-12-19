@@ -48,7 +48,7 @@ SettingsPage {
         }
     }
     GroupBox {
-        title: "Effects (stored, but not drawn yet)"
+        title: "Effects"
         Layout.fillWidth: true
         GridLayout {
             columns: 2

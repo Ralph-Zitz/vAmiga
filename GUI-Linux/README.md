@@ -40,6 +40,8 @@ Ctrl+Alt, which are used by the menus.
 | Ctrl+Shift+P      | Pause or continue                             |
 | Ctrl+Shift++ / -  | Take a snapshot, restore the latest one       |
 | Ctrl+Shift+3      | Take a screenshot                             |
+| Ctrl+Shift+K      | Open or close the console (ESC closes it, too) |
+| Ctrl+Alt+K        | Virtual keyboard                              |
 | Ctrl+Shift+,      | Settings                                      |
 
 While the mouse is grabbed, the desktop is asked to pass on its own shortcuts,
@@ -51,6 +53,7 @@ so Super reaches the Amiga.
 
 prints the graphics device, frame times, and audio underflows. It also saves all
 windows, and the picture produced by the core (`shot.png.core.png`) to compare with.
+`--set MON.BLOOM=1` changes an option for this session.
 `--opengl` switches from Vulkan to OpenGL, which is also used if Vulkan is not
 available. The status bar shows a warning if no graphics card is used at all.
 

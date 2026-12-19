@@ -110,6 +110,11 @@ Machine::Machine(QObject *parent) : QObject(parent), emu(makeEmulator())
     connect(this, &Machine::messageReceived, this, &Machine::process, Qt::QueuedConnection);
 
     updateTextureRect();
+    zoomAnimation.setDuration(500);
+    connect(&zoomAnimation, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+        textureRect = value.toRectF();
+        Q_EMIT textureRectChanged();
+    });
 
     metricsTimer.setInterval(500);
     connect(&metricsTimer, &QTimer::timeout, this, &Machine::updateMetrics);
@@ -181,6 +186,7 @@ Machine::attempt(const QString &title, const std::function<void()> &fn)
 
 bool Machine::powered() const { return emu->isPoweredOn(); }
 bool Machine::running() const { return emu->isRunning(); }
+bool Machine::paused() const { return emu->isPaused(); }
 bool Machine::warping() const { return emu->isWarping(); }
 bool Machine::hasAudio() const { return audio && audio->isOpen(); }
 double Machine::cpuLoad() const { return emu->getMetrics().cpuLoad; }
@@ -369,6 +375,15 @@ Machine::updateDrives()
     driveStatus = std::move(floppies);
     hardDriveStatus = std::move(disks);
     Q_EMIT drivesChanged();
+}
+
+void
+Machine::setDisplaySize(QSize pixels)
+{
+    if (displaySize == pixels) return;
+    displaySize = pixels;
+    emu->setAsync(Opt::HOST_FRAMEBUF_WIDTH, pixels.width());
+    emu->setAsync(Opt::HOST_FRAMEBUF_HEIGHT, pixels.height());
 }
 
 void
@@ -682,7 +697,7 @@ Machine::process(const CoreMessage &msg)
             break;
 
         case Msg::VIDEO_FORMAT: case Msg::MON_SETTING: case Msg::XRAY:
-            updateTextureRect();
+            updateTextureRect(Msg(msg.type) == Msg::XRAY);
             Q_EMIT optionsChanged();
             break;
 
@@ -736,7 +751,7 @@ Machine::process(const CoreMessage &msg)
                 break;
             }
             updateTextureRect();
-            Q_EMIT flash();
+            Q_EMIT flash(true);
             updateDrives();
             Q_EMIT optionsChanged();
             Q_EMIT stateChanged();
@@ -764,6 +779,19 @@ Machine::process(const CoreMessage &msg)
             Q_EMIT stateChanged();
             break;
 
+        case Msg::KB_PRESS: case Msg::KB_RELEASE: case Msg::KB_LOCK: case Msg::KB_UNLOCK:
+            Q_EMIT keyboardChanged();
+            break;
+
+        // There are other shells for remote connections (value != 0)
+        case Msg::RSH_UPDATE: case Msg::RSH_WAIT: case Msg::RSH_ERROR: case Msg::RSH_SWITCH:
+            if (msg.value == 0) Q_EMIT consoleChanged();
+            break;
+
+        case Msg::RSH_CLOSE:
+            if (msg.value == 0) Q_EMIT consoleRequested(false);
+            break;
+
         case Msg::SHAKING:
             Q_EMIT shaken();
             break;
@@ -777,11 +805,44 @@ Machine::process(const CoreMessage &msg)
     }
 }
 
+//
+// Virtual keyboard
+//
+
+void
+Machine::tapKey(int keyCode)
+{
+    press(keyCode);
+
+    // This also releases the keys that have been held down with toggleKey()
+    QTimer::singleShot(100, this, &Machine::resetKeyboard);
+}
+
+void
+Machine::toggleKey(int keyCode)
+{
+    if (keyCode >= 0 && keyCode < 0x80) emu->keyboard.toggle(KeyCode(keyCode));
+}
+
+QVariantList
+Machine::pressedKeys() const
+{
+    QVariantList result;
+    for (int i = 0; i < 0x80; i++) if (emu->keyboard.isPressed(KeyCode(i))) result.append(i);
+    return result;
+}
+
+bool
+Machine::hasBootRom() const
+{
+    return emu->mem.getInfo().hasBootRom;
+}
+
 /* Determines the visible part of the emulator texture from the zoom and center
  * options. This mirrors TextureRect.swift of the macOS app.
  */
 void
-Machine::updateTextureRect()
+Machine::updateTextureRect(bool animated)
 {
     const qreal texW = Tex::width, texH = Tex::height;
     QRectF rect;
@@ -789,7 +850,7 @@ Machine::updateTextureRect()
         return QRectF(r.x() / texW, r.y() / texH, r.width() / texW, r.height() / texH);
     };
 
-    if (emu->get(Opt::XRAY_OVERLAY)) {
+    if (emu->get(Opt::XRAY_MODE) != i64(XRayMode::NONE)) {
 
         rect = QRectF(0, 0, 8 * HPOS_CNT, VPOS_CNT);
 
@@ -833,7 +894,15 @@ Machine::updateTextureRect()
     }
 
     rect = normalized(rect);
-    if (rect != textureRect) {
+    const bool moving = zoomAnimation.state() == QAbstractAnimation::Running;
+    if (rect == (moving ? zoomAnimation.endValue().toRectF() : textureRect)) return;
+
+    zoomAnimation.stop();
+    if (animated) {
+        zoomAnimation.setStartValue(textureRect);
+        zoomAnimation.setEndValue(rect);
+        zoomAnimation.start();
+    } else {
         textureRect = rect;
         Q_EMIT textureRectChanged();
     }

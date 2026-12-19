@@ -60,6 +60,7 @@ FrameSource::latest() const
     isize nr = 0;
     frame.pixels = emu->videoPort.getTexture(&nr, &frame.lof, &frame.prevlof);
     frame.nr = long(nr);
+    frame.xray = emu->videoPort.getXrayTexture();
     return frame;
 }
 

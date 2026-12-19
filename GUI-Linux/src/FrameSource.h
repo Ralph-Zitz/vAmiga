@@ -17,6 +17,7 @@ namespace vamiga { class VAmiga; }
 struct Frame {
 
     const std::uint32_t *pixels = nullptr;
+    const std::uint32_t *xray = nullptr;    // Output of the DMA debugger
     long nr = -1;
     bool lof = true, prevlof = true;        // Long frame flags of this and the previous frame
 };

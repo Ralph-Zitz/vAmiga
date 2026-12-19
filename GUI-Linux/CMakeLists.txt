@@ -35,6 +35,8 @@ set(SOURCES
   src/AmigaScreen.h      src/AmigaScreen.cpp
   src/DiskExporter.h     src/DiskExporter.cpp
   src/DisplayMode.h      src/DisplayMode.cpp
+  src/EffectChain.h      src/EffectChain.cpp
+  src/Console.h          src/Console.cpp
   src/FrameSource.h      src/FrameSource.cpp
   src/GamePads.h         src/GamePads.cpp
   src/ImageFile.h        src/ImageFile.cpp
@@ -66,12 +68,21 @@ foreach(protocol
   target_sources(protocols PRIVATE ${out}-client.h ${out}.c)
 endforeach()
 
-file(GLOB QML_FILES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS qml/*.qml)
+file(GLOB QML_FILES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS qml/*.qml qml/*.js)
 file(GLOB ICONS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS icons/*.svg)
 qt_add_qml_module(vamiga URI vAmiga QML_FILES ${QML_FILES})
 qt_add_resources(vamiga "icons" PREFIX "/" FILES ${ICONS})
 
-set(SHADERS shaders/merge.comp shaders/screen.vert shaders/screen.frag)
+file(GLOB IMAGES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS images/*.png)
+function(add_images target)
+  set(splash ${CMAKE_CURRENT_SOURCE_DIR}/../Resources/Assets.xcassets/Images/background.imageset/background.jpg)
+  set_source_files_properties(${splash} PROPERTIES QT_RESOURCE_ALIAS images/splash.jpg)
+  qt_add_resources(${target} "${target}_images" PREFIX "/" FILES ${IMAGES} ${splash})
+endfunction()
+add_images(vamiga)
+
+set(SHADERS shaders/merge.comp shaders/epx.comp shaders/xbr.comp shaders/blur.comp shaders/scanlines.comp
+            shaders/screen.vert shaders/screen.frag)
 qt_add_shaders(vamiga "shaders" PREFIX "/" FILES ${SHADERS} GLSL "310es,430")
 
 # Free ROMs, sounds, and the gamepad database, shared with the macOS app
@@ -133,6 +144,7 @@ if(Qt6Test_FOUND)
   qt_add_qml_module(uitest URI vAmiga QML_FILES ${QML_FILES}
     OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/uitest_qml/vAmiga)
   qt_add_resources(uitest "uitest_icons" PREFIX "/" FILES ${ICONS})
+  add_images(uitest)
   qt_add_shaders(uitest "uitest_shaders" PREFIX "/" FILES ${SHADERS} GLSL "310es,430")
   add_media(uitest)
   target_compile_definitions(uitest PRIVATE QT_NO_KEYWORDS)

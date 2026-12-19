@@ -33,12 +33,16 @@ ApplicationWindow {
             newdisk: () => newDisk(0), newdrive: () => hardDiskCreator.show(0), drive: () => configureHardDrive(0),
             exportdisk: () => exportDisk(0, false), exportdrive: () => exportDisk(0, true), snapshots: browseSnapshots,
             screenshots: () => screenshotViewer.show(), toolbar: customizeToolBar, about: () => about.open(),
+            console: () => retroShell.open(), keyboard: () => showKeyboard(false),
             question: () => ask("Drive df0 contains an unsaved disk.", "Proceed", () => {})
         };
         if (dialogs[page]) { dialogs[page](); return; }
         settings.open(page);
         inspector.show();
     }
+    function focusScreen() { if (retroShell.shown) retroShell.grabFocus(); else display.forceActiveFocus() }
+    function toggleConsole() { display.releaseMouse(); retroShell.toggle() }
+    function showKeyboard(temporary) { display.releaseMouse(); virtualKeyboard.present(temporary) }
     function browseSnapshots() { display.releaseMouse(); snapshotViewer.show() }
     function customizeToolBar() { toolBarEditor.open() }
 
@@ -50,7 +54,7 @@ ApplicationWindow {
             if (prefs.flag("General.Fullscreen50Hz") && machine.option("AMIGA.VIDEO_FORMAT") === 0) app.enterPalMode(window);
             showFullScreen();
         }
-        display.forceActiveFocus();
+        focusScreen();
     }
     // Resizes the window such that all pixels have the same size
     function adjustSize() {
@@ -118,9 +122,10 @@ ApplicationWindow {
         app.leavePalMode();
         settings.close();
         inspector.close();
+        virtualKeyboard.close();
         app.closeWindow(window);
     }
-    onActiveChanged: machine.setActive(active || settings.active || inspector.active)
+    onActiveChanged: machine.setActive(active || settings.active || inspector.active || virtualKeyboard.active)
     onVisibilityChanged: if (!fullscreen) app.leavePalMode()
 
     Component.onCompleted: display.forceActiveFocus()
@@ -137,13 +142,16 @@ ApplicationWindow {
             errorText.text = details;
             errorDialog.open();
         }
-        onFlash: flash.restart()
+        onFlash: (restored) => flash.start(restored ? 667 : 333)
+        onConsoleRequested: (open) => { if (open) retroShell.open(); else retroShell.close() }
+        onStateChanged: if (powered) display.appear()
         onShaken: display.mouseShaken()
         onQuitRequested: { window.closing = true; window.close() }
     }
 
     SettingsWindow { id: settings; machine: machine; mainWindow: window }
     InspectorWindow { id: inspector; machine: machine }
+    VirtualKeyboard { id: virtualKeyboard; machine: machine }
 
     menuBar: MenuBar {
         id: menus
@@ -158,7 +166,7 @@ ApplicationWindow {
             MenuSeparator {}
             Action { text: "Inspector…"; shortcut: "Ctrl+Shift+I"; onTriggered: inspector.show() }
             Action { text: "Dashboard…"; enabled: false }
-            Action { text: "Console…"; enabled: false }
+            Action { text: "Console…"; shortcut: "Ctrl+Shift+K"; onTriggered: window.toggleConsole() }
             MenuSeparator {}
             Action { text: "Graphics: " + (display.gpu || "unknown"); enabled: false }
             MenuSeparator {}
@@ -262,7 +270,7 @@ ApplicationWindow {
         }
         Menu {
             title: "Keyboard"
-            Action { text: "Show…"; enabled: false }
+            Action { text: "Show…"; shortcut: "Ctrl+Alt+K"; onTriggered: window.showKeyboard(false) }
             MenuSeparator {}
             Action {
                 text: "Control Warp Mode with Caps Lock Key"; checkable: true
@@ -292,8 +300,26 @@ ApplicationWindow {
     // The picture
     //
 
+    // The splash screen. It shines through until the machine has been started
+    Image {
+        anchors.fill: parent
+        visible: !display.visible || display.opacity < 1
+        source: "qrc:/images/splash.jpg"
+        sourceClipRect: Qt.rect(40, 30, 1524, 1142)
+    }
     AmigaScreen {
         id: display
+
+        // Gives the machine some time to start before the picture fades in
+        property bool appeared: false
+        function appear() { if (!appeared) { appeared = true; appearance.start() } }
+        opacity: 0
+        SequentialAnimation {
+            id: appearance
+            PauseAnimation { duration: 900 }
+            NumberAnimation { target: display; property: "opacity"; to: 1; duration: 600 }
+        }
+
         readonly property bool stretch: window.fullscreen && !window.keepAspect
         machine: machine
         focus: true
@@ -302,14 +328,19 @@ ApplicationWindow {
         height: stretch ? parent.height : width * 3 / 4
         visible: machine.hasRom
         onExitFullscreenRequested: window.toggleFullscreen()
-        onScreenshotSaved: (url) => { flash.restart(); notice.show("Screenshot saved as " + app.fileName(app.filePath(url))) }
+        onScreenshotSaved: (url) => { flash.start(333); notice.show("Screenshot saved as " + app.fileName(app.filePath(url))) }
         onScreenshotFailed: (details) => { errorDialog.title = "The screenshot could not be taken"; errorText.text = details; errorDialog.open() }
     }
     Rectangle {
         anchors.fill: display
         color: "white"
+        visible: opacity > 0
         opacity: 0
-        NumberAnimation on opacity { id: flash; running: false; from: 0.8; to: 0; duration: 350 }
+        NumberAnimation on opacity {
+            id: flash
+            function start(ms) { duration = ms; restart() }
+            running: false; from: 1; to: 0
+        }
     }
     Rectangle {
         id: notice
@@ -328,12 +359,30 @@ ApplicationWindow {
             NumberAnimation { target: notice; property: "opacity"; to: 0; duration: 400 }
         }
     }
-    DropArea {
+    ConsoleOverlay {
+        id: retroShell
         anchors.fill: parent
-        onDropped: (drop) => { if (drop.hasUrls) window.openFile(drop.urls[0]) }
+        machine: machine
+        onClosed: display.forceActiveFocus()
+    }
+    DropZones {
+        anchors.fill: parent
+        machine: machine
+        onFileDropped: (file, nr) => {
+            if (nr < 0) window.openFile(file);
+            else if (kind === "hd") window.attachHardDrive(nr, file);
+            else window.insertDisk(nr, file);
+        }
     }
 
+    Rectangle {
+        anchors.centerIn: parent
+        width: welcome.width + 48; height: welcome.height + 36; radius: 12
+        visible: !machine.hasRom
+        color: "#e0202020"
+    }
     ColumnLayout {
+        id: welcome
         anchors.centerIn: parent
         visible: !machine.hasRom
         spacing: 12
@@ -375,13 +424,13 @@ ApplicationWindow {
     // Dialogs
     //
 
-    FloppyCreator { id: floppyCreator; machine: machine; onClosed: display.forceActiveFocus() }
-    HardDiskCreator { id: hardDiskCreator; machine: machine; onClosed: display.forceActiveFocus() }
-    HardDiskConfigurator { id: hardDiskConfigurator; machine: machine; onClosed: display.forceActiveFocus() }
+    FloppyCreator { id: floppyCreator; machine: machine; onClosed: window.focusScreen() }
+    HardDiskCreator { id: hardDiskCreator; machine: machine; onClosed: window.focusScreen() }
+    HardDiskConfigurator { id: hardDiskConfigurator; machine: machine; onClosed: window.focusScreen() }
     ExportDialog { id: exportDialog; machine: machine }
     SnapshotViewer { id: snapshotViewer; machine: machine }
-    ScreenshotViewer { id: screenshotViewer; onClosed: display.forceActiveFocus() }
-    ToolBarEditor { id: toolBarEditor; onClosed: display.forceActiveFocus() }
+    ScreenshotViewer { id: screenshotViewer; onClosed: window.focusScreen() }
+    ToolBarEditor { id: toolBarEditor; onClosed: window.focusScreen() }
 
     FileDialog {
         id: diskDialog
@@ -449,7 +498,7 @@ ApplicationWindow {
         anchors.centerIn: parent
         width: Math.min(window.width - 40, 460)
         modal: true
-        onClosed: display.forceActiveFocus()
+        onClosed: window.focusScreen()
         ColumnLayout {
             width: parent.width
             spacing: 16
@@ -473,7 +522,7 @@ ApplicationWindow {
         height: Math.min(implicitHeight, window.height - 40)
         modal: true
         standardButtons: Dialog.Ok
-        onClosed: display.forceActiveFocus()
+        onClosed: window.focusScreen()
         ScrollView {
             anchors.fill: parent
             contentWidth: availableWidth
@@ -487,7 +536,7 @@ ApplicationWindow {
         width: Math.min(window.width - 40, 460)
         modal: true
         standardButtons: Dialog.Ok
-        onClosed: display.forceActiveFocus()
+        onClosed: window.focusScreen()
         Label {
             width: parent.width
             wrapMode: Text.Wrap

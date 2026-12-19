@@ -1,0 +1,49 @@
+#version 440
+
+// EPX upscaler (Eric's Pixel Expansion). Corresponds to inPlaceEpx (size 4) and
+// epxupscaler (size 2) in Shaders.metal. Each invocation computes one block.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform sampler2D picture;
+layout(binding = 1, rgba8) uniform writeonly image2D result;
+layout(std140, binding = 2) uniform Uniforms {
+    int size;           // Size of a block
+    int loresOnly;      // Leave hires lines alone
+};
+
+ivec2 origin, bounds;
+
+vec4 at(int x, int y) { return texelFetch(picture, clamp(origin + size * ivec2(x, y), ivec2(0), bounds), 0); }
+
+void store(int x, int y, vec4 color)
+{
+    int n = size / 2;
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < n; j++) imageStore(result, origin + n * ivec2(x, y) + ivec2(i, j), color);
+}
+
+void main()
+{
+    bounds = imageSize(result) - 1;
+    origin = size * ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThan(origin, bounds))) return;
+
+    // The emulator marks hires lines in the first texel
+    if (loresOnly != 0 && texelFetch(picture, ivec2(0, origin.y), 0).a == 1.0) {
+        for (int i = 0; i < size; i++)
+            for (int j = 0; j < size; j++)
+                imageStore(result, origin + ivec2(i, j), texelFetch(picture, min(origin + ivec2(i, j), bounds), 0));
+        return;
+    }
+
+    //   A    --\ 1 2
+    // C P B  --/ 3 4
+    //   D
+    vec4 A = at(0, -1), C = at(-1, 0), P = at(0, 0), B = at(1, 0), D = at(0, 1);
+
+    store(0, 0, (C == A && C != D && A != B) ? A : P);
+    store(1, 0, (A == B && A != C && B != D) ? B : P);
+    store(0, 1, (D == C && D != B && C != A) ? C : P);
+    store(1, 1, (B == D && B != A && D != C) ? D : P);
+}

@@ -96,7 +96,8 @@ main(int argc, char *argv[])
     const QCommandLineOption screenshot("screenshot", "Save a picture of the window after the benchmark.", "file");
     const QCommandLineOption panels("panels", "Open a page of the settings and the inspector, or a dialog, at startup.", "page");
     const QCommandLineOption aros("aros", "Install the free AROS ROM at startup.");
-    parser.addOptions({ opengl, benchmark, screenshot, panels, aros });
+    const QCommandLineOption set("set", "Change an option for this session, e.g., MON.BLOOM=1.", "option=value");
+    parser.addOptions({ opengl, benchmark, screenshot, panels, aros, set });
     parser.process(application);
 
     // Everything is drawn by the GPU, including the controls
@@ -114,6 +115,9 @@ main(int argc, char *argv[])
         if (parser.isSet(aros)) machine->installAros();
         for (const auto &file : parser.positionalArguments()) {
             machine->openFile(QUrl::fromUserInput(file, QDir::currentPath(), QUrl::AssumeLocalFile));
+        }
+        for (const auto &option : parser.values(set)) {
+            machine->setOption(option.section('=', 0, 0), option.section('=', 1).toLongLong());
         }
         if (parser.isSet(panels)) {
             QMetaObject::invokeMethod(window, "openPanels", Q_ARG(QVariant, parser.value(panels)));

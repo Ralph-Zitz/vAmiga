@@ -1,0 +1,30 @@
+#version 440
+
+// One direction of a Gaussian blur. Replaces MPSImageGaussianBlur. Each tap reads
+// two texels at once with the help of the linear filter.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform sampler2D picture;
+layout(binding = 1, rgba8) uniform writeonly image2D result;
+layout(std140, binding = 2) uniform Uniforms {
+    vec2 direction;     // Distance between two texels
+    int count;
+    float center;       // Weight of the texel in the middle
+    vec4 taps[8];       // Offset, weight
+};
+
+void main()
+{
+    ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(result);
+    if (any(greaterThanEqual(pos, size))) return;
+
+    vec2 uv = (vec2(pos) + 0.5) / vec2(size);
+    vec3 sum = center * textureLod(picture, uv, 0.0).rgb;
+    for (int i = 0; i < count; i++) {
+        vec2 shift = taps[i].x * direction;
+        sum += taps[i].y * (textureLod(picture, uv + shift, 0.0).rgb + textureLod(picture, uv - shift, 0.0).rgb);
+    }
+    imageStore(result, pos, vec4(sum, 1.0));
+}

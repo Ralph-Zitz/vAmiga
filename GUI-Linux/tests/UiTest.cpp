@@ -1,10 +1,13 @@
 // This file is part of vAmiga for Linux
 // Licensed under the GNU General Public License v3 or later
 
+#include <QMimeData>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <array>
+#include <cmath>
 #include <linux/input-event-codes.h>
 #include "VAmiga.h"
 #include "AmigaScreen.h"
@@ -279,6 +282,271 @@ private Q_SLOTS:
         display->measureFps();
         QTest::qWait(1000);
         QVERIFY(display->measureFps() > 30);
+    }
+
+    // Compares the shaders with the algorithms of the macOS app
+    void effects()
+    {
+        if (QGuiApplication::platformName() == "offscreen") QSKIP("Needs a graphics card");
+
+        machine->powerOff();
+        machine->installBundledRom("diagrom-13");
+        QTest::qWait(5000);
+        machine->toggleRun();
+        QTRY_VERIFY(machine->paused());
+
+        auto &prefs = Preferences::instance();
+        prefs.set("Cap.ScreenshotCutout", 3);
+        prefs.set("Cap.ScreenshotWidth", 5000);
+        prefs.set("Cap.ScreenshotHeight", 5000);
+        const auto capture = [&](int source) {
+            const auto count = app->screenshots().size();
+            QTest::qWait(150);
+            prefs.set("Cap.ScreenshotSource", source);
+            window->findChild<AmigaScreen *>()->takeScreenshot();
+            const bool ok = QTest::qWaitFor([&] { return app->screenshots().size() > count; }, 2000);
+            return ok ? QImage(QUrl(app->screenshots().last()).toLocalFile()).convertToFormat(QImage::Format_RGB32) : QImage();
+        };
+        using Image = std::vector<std::array<float, 3>>;
+        constexpr int W = int(Tex::width), H = 4 * int(Tex::height);
+
+        // What the emulator has computed
+        const auto *texels = machine->core()->videoPort.getTexture();
+        Image input(size_t(W * H));
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+            const u32 t = texels[y / 4 * W + x];
+            input[size_t(y * W + x)] = { float(t & 0xFF), float(t >> 8 & 0xFF), float(t >> 16 & 0xFF) };
+        }
+
+        // Number of pixels that differ
+        const auto compare = [&](const Image &expected, const QImage &image) {
+            if (image.size() != QSize(W, H)) return W * H;
+            int count = 0;
+            for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+                const QRgb p = image.pixel(x, y);
+                const auto &e = expected[size_t(y * W + x)];
+                count += std::abs(e[0] - float(qRed(p))) > 1.01f || std::abs(e[1] - float(qGreen(p))) > 1.01f
+                    || std::abs(e[2] - float(qBlue(p))) > 1.01f;
+            }
+            return count;
+        };
+        const auto scale = [&](int kind, int size, bool loresOnly) {
+            Image out = input;
+            const auto at = [&](int x, int y) { return input[size_t(std::clamp(y, 0, H - 1) * W + std::clamp(x, 0, W - 1))]; };
+            const auto d = [](auto a, auto b) {
+                return 14.352f * std::abs(a[0] - b[0]) + 28.176f * std::abs(a[1] - b[1]) + 5.472f * std::abs(a[2] - b[2]);
+            };
+            const auto mix = [](auto a, auto b) {
+                return std::array { (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2 };
+            };
+            int upscaled = 0;
+            for (int y = 0; y < H; y += size) for (int x = 0; x < W; x += size) {
+
+                if (loresOnly && (texels[y / 4 * W] >> 24) == 0xFF) continue;
+                const auto m = [&](int i, int j) { return at(x + size * i, y + size * j); };
+                const auto P = m(0, 0);
+                std::array<std::array<float, 3>, 4> r { P, P, P, P };
+                if (kind == 1) {
+                    const auto A = m(0, -1), C = m(-1, 0), B = m(1, 0), D = m(0, 1);
+                    if (C == A && C != D && A != B) r[0] = A;
+                    if (A == B && A != C && B != D) r[1] = B;
+                    if (D == C && D != B && C != A) r[2] = C;
+                    if (B == D && B != A && D != C) r[3] = D;
+                } else {
+                    // The four corners are mirrored, except for two details of the original code
+                    for (int i = 0; i < 4; i++) {
+                        const int h = i & 1 ? 1 : -1, v = i & 2 ? 1 : -1;
+                        const auto n = [&](int a, int b) { return m(h * a, v * b); };
+                        const float a = d(P, n(-1, 1)) + d(P, n(1, -1)) + d(n(1, 1), n(2, 0)) + d(n(1, 1), n(0, 2)) + 4 * d(n(1, 0), n(0, 1));
+                        const float b = d(n(1, 0), n(0, -1)) + d(i == 3 ? n(0, 1) : n(1, 0), n(2, 1)) + d(n(0, 1), n(-1, 0)) + d(n(0, 1), n(1, 2)) + 4 * d(P, n(1, 1));
+                        const auto side = n(1, 0), upper = n(0, 1);
+                        const bool useSide = i == 1 ? d(P, side) < d(P, upper) : d(P, side) <= d(P, upper);
+                        if (a < b) r[size_t(i)] = mix(useSide ? side : upper, P);
+                    }
+                }
+                for (int j = 0; j < size; j++) for (int i = 0; i < size; i++) {
+                    out[size_t((y + j) * W + x + i)] = r[size_t(2 * (j >= size / 2) + (i >= size / 2))];
+                }
+                upscaled++;
+            }
+            qInfo() << "kind" << kind << "size" << size << "blocks" << upscaled;
+            return out;
+        };
+
+        machine->setOption("MON.BLUR", 0);
+        QCOMPARE(compare(input, capture(0)), 0);
+        QCOMPARE(compare(input, capture(1)), 0);
+        for (int kind = 1; kind <= 2; kind++) {
+
+            machine->setOption("MON.UPSCALER", kind);
+            auto expected = scale(kind, 2, false);
+            auto result = capture(1);
+            qInfo() << "upscaler" << kind << "wrong pixels" << compare(expected, result) << "changed" << compare(input, result);
+            QVERIFY(compare(expected, result) < 200);
+            machine->setOption("MON.UPSCALER", 0);
+
+            machine->setOption("MON.ENHANCER", kind);
+            expected = scale(kind, 4, true);
+            result = capture(1);
+            qInfo() << "enhancer" << kind << "wrong pixels" << compare(expected, result) << "changed" << compare(input, result);
+            QVERIFY(compare(expected, result) < 200);
+            machine->setOption("MON.ENHANCER", 0);
+        }
+
+        // Gaussian blur
+        machine->setOption("MON.BLUR", 1);
+        machine->setOption("MON.BLUR_RADIUS", 400);
+        Image source = input, target = input;
+        for (int pass = 0; pass < 2; pass++) {
+            for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+                std::array<float, 3> sum {};
+                float total = 0;
+                for (int i = -6; i <= 6; i++) {
+                    const float weight = std::exp(-float(i * i) / 8.0f);
+                    const auto &c = source[size_t(std::clamp(y + (pass ? i : 0), 0, H - 1) * W + std::clamp(x + (pass ? 0 : i), 0, W - 1))];
+                    for (size_t k = 0; k < 3; k++) sum[k] += weight * c[k];
+                    total += weight;
+                }
+                for (size_t k = 0; k < 3; k++) target[size_t(y * W + x)][k] = std::round(sum[k] / total);
+            }
+            source = target;
+        }
+        const auto blurred = capture(1);
+        qInfo() << "blur: wrong pixels" << compare(target, blurred) << "changed" << compare(input, blurred);
+        QVERIFY(compare(target, blurred) < W * H / 100);
+        QVERIFY(compare(input, blurred) > 10000);
+    }
+
+    void console()
+    {
+        QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
+        auto *edit = window->activeFocusItem();
+        QVERIFY(edit && QByteArray(edit->metaObject()->className()).contains("TextEdit"));
+        const auto text = [&] { return edit->property("text").toString(); };
+        const auto shell = [&] { return QString::fromStdString(machine->core()->retroShell.text()); };
+        QTRY_VERIFY(!text().isEmpty());
+
+        // Keys go to the shell, but not to the Amiga
+        for (const char c : QByteArray("help")) QTest::keyClick(window, c);
+        QTRY_VERIFY(text().contains("help"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(text(), shell());
+        const auto length = text().size();
+        QVERIFY(length > 100);
+
+        // The document keeps up when lines are edited and when old ones disappear
+        for (int i = 0; i < 25; i++) {
+            machine->core()->retroShell.press("help\n");
+            if (i % 5 == 0) QTest::qWait(30);
+        }
+        QTest::keyClick(window, Qt::Key_X);
+        QTest::keyClick(window, Qt::Key_Y);
+        QTest::keyClick(window, Qt::Key_Left);
+        QTest::keyClick(window, Qt::Key_Backspace);
+        QTest::qWait(300);
+        QTRY_COMPARE(text(), shell());
+        QVERIFY(text().size() > length);
+
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!edit->isVisible());
+        QCOMPARE(window->activeFocusItem(), window->findChild<AmigaScreen *>());
+
+        // The same can be done with a command
+        QVERIFY(click("Console"));
+        QTRY_VERIFY(edit->isVisible());
+        QTest::keyClick(window, Qt::Key_End);
+        QTest::keyClick(window, Qt::Key_Backspace);
+        for (const char c : QByteArray("close")) QTest::keyClick(window, c);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!edit->isVisible());
+    }
+
+    void virtualKeyboard()
+    {
+        QVERIFY(click("Virtual keyboard"));
+        QQuickWindow *keyboard = nullptr;
+        for (auto *w : QGuiApplication::topLevelWindows()) if (w->title() == "Virtual Keyboard" && w->isVisible()) keyboard = qobject_cast<QQuickWindow *>(w);
+        QVERIFY(keyboard);
+        const auto press = [&](int code, Qt::MouseButton button) {
+            for (auto *item : keyboard->contentItem()->childItems()) {
+                if (item->objectName() != QString("key%1").arg(code)) continue;
+                QTest::mouseClick(keyboard, button, {}, item->mapToScene({ item->width() / 2, item->height() / 2 }).toPoint());
+                return true;
+            }
+            return false;
+        };
+        QTest::qWait(100);
+
+        // Hold down Ctrl, then press C. This closes the window and releases both keys
+        QVERIFY(press(0x63, Qt::RightButton));
+        QTRY_COMPARE(machine->pressedKeys(), QVariantList { 0x63 });
+        QVERIFY(press(0x33, Qt::LeftButton));
+        QTRY_VERIFY(machine->pressedKeys().contains(0x33));
+        QTRY_VERIFY(machine->pressedKeys().isEmpty());
+        QTRY_VERIFY(!keyboard->isVisible());
+    }
+
+    void dropZones()
+    {
+        // Take a disk that has been created before
+        QVERIFY(machine->newDisk(0, 1, 0, "Dropped"));
+        QTRY_VERIFY(df(0)["hasDisk"].toBool());
+        const QString path = home->path() + "/dropped.adf";
+        machine->exportDiskTo(0, path);
+        QVERIFY(QFile::exists(path));
+        machine->ejectDisk(0);
+        QTRY_VERIFY(!df(0)["hasDisk"].toBool());
+
+        machine->setOption("DRIVE.CONNECT", 1, 1);
+        QTRY_VERIFY(df(1)["connected"].toBool());
+
+        QMimeData mime;
+        mime.setUrls({ QUrl::fromLocalFile(path) });
+        const auto *display = window->findChild<AmigaScreen *>();
+        const QRectF area = display->parentItem()->mapRectToScene(QRectF(0, 0, display->parentItem()->width(), display->parentItem()->height()));
+        const auto position = [&](int nr) {
+            const qreal w = area.width() / 6;
+            return QPointF(area.center().x() + (nr - 2) * w + (nr - 1.5) * w / 8 + w / 2, area.top() + 24 + w / 2);
+        };
+        const auto drop = [&](int nr) {
+            QDragEnterEvent enter(area.center(), Qt::CopyAction, &mime, Qt::LeftButton, {});
+            QCoreApplication::sendEvent(window, &enter);
+            QTest::qWait(400);
+            QDragMoveEvent move(position(nr), Qt::CopyAction, &mime, Qt::LeftButton, {});
+            QCoreApplication::sendEvent(window, &move);
+            QTest::qWait(50);
+            if (qEnvironmentVariableIsSet("KEEP")) window->grabWindow().save(qEnvironmentVariable("KEEP") + QString("/drop%1.png").arg(nr));
+            QDropEvent event(position(nr), Qt::CopyAction, &mime, Qt::LeftButton, {});
+            QCoreApplication::sendEvent(window, &event);
+        };
+        drop(1);
+        QTRY_VERIFY(df(1)["hasDisk"].toBool());
+        QVERIFY(!df(0)["hasDisk"].toBool());
+
+        // Drive 3 does not exist
+        drop(3);
+        QTest::qWait(300);
+        QVERIFY(!df(0)["hasDisk"].toBool() && !df(3)["hasDisk"].toBool());
+        drop(0);
+        QTRY_VERIFY(df(0)["hasDisk"].toBool());
+    }
+
+    void animations()
+    {
+        // The splash screen disappears
+        auto *display = window->findChild<AmigaScreen *>();
+        QTRY_COMPARE(display->opacity(), 1.0);
+
+        // Switching on the X-ray overlay zooms out
+        const auto rect = [&] { return machine->property("textureRect").toRectF(); };
+        const QRectF normal = rect();
+        QSignalSpy spy(machine, &Machine::textureRectChanged);
+        machine->setOption("XRAY.MODE", 1);
+        QTRY_VERIFY(spy.count() > 5);
+        QVERIFY(rect() != normal);
+        QTRY_VERIFY(rect().x() == 0 && rect().y() == 0);
+        machine->setOption("XRAY.MODE", 0);
+        QTRY_COMPARE(rect(), normal);
     }
 
     void severalWindows()

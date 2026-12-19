@@ -1,0 +1,19 @@
+#version 440
+
+// Embeds scanlines into the picture. Corresponds to scanlines in Shaders.metal.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform sampler2D picture;
+layout(binding = 1, rgba8) uniform writeonly image2D result;
+layout(std140, binding = 2) uniform Uniforms { float brightness; };
+
+void main()
+{
+    ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pos, imageSize(result)))) return;
+
+    vec3 color = texelFetch(picture, pos, 0).rgb;
+    if ((pos.y + 1) % 4 < 2) color *= brightness;
+    imageStore(result, pos, vec4(color, 1.0));
+}

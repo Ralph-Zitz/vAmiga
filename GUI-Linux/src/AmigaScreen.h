@@ -12,6 +12,7 @@
 #include <QUrl>
 #include <memory>
 #include <utility>
+#include "EffectChain.h"
 #include "Machine.h"
 
 // Performance data, written by the render thread
@@ -40,6 +41,9 @@ class AmigaScreen : public QQuickRhiItem {
 
 public:
 
+    // Textures of the renderer that can be read back
+    enum Source { None, Emulator, Upscaled };
+
     explicit AmigaScreen(QQuickItem *parent = nullptr);
 
     Machine *machine() const { return m_machine; }
@@ -60,8 +64,11 @@ public:
     Q_INVOKABLE double measureFps();
 
     // Interface for the renderer: the emulator texture is read back on request
-    bool takeTextureRequest() { return std::exchange(textureRequested, false); }
+    Source takeTextureRequest() { return std::exchange(requestedTexture, None); }
     void textureReceived(const QImage &image);
+
+    // The effects to apply
+    const Effects &effects() const { return m_effects; }
 
     // Called by the renderer when the graphics device is known
     void setGpu(const QString &name, bool software);
@@ -83,6 +90,7 @@ Q_SIGNALS:
 protected:
 
     bool event(QEvent *event) override;
+    void geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) override;
     void keyPressEvent(QKeyEvent *event) override;
     void keyReleaseEvent(QKeyEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
@@ -97,11 +105,14 @@ private:
     QPointer<Machine> m_machine;
     QString gpu;
     bool softwareRendering = false;
-    bool textureRequested = false;
+    Source requestedTexture = None;
+    Effects m_effects;
     QTimer idleTimer;                   // Hides the mouse cursor in full screen
     QElapsedTimer fpsClock;
     qint64 lastFrames = 0;
 
     void saveScreenshot(const QImage &image);
     void cursorMoved();
+    void updateEffects();
+    void reportSize();
 };

@@ -140,5 +140,16 @@ public:
     Q_INVOKABLE QString fileName(const QString &path) const { return QFileInfo(path).fileName(); }
     Q_INVOKABLE QUrl fileUrl(const QString &path) const { return QUrl::fromLocalFile(path); }
     Q_INVOKABLE QString filePath(const QUrl &url) const { return url.toLocalFile(); }
+
+    // Tells the drop zones about a disk: "floppy", "floppy525", "hd", or nothing
+    Q_INVOKABLE QString diskKind(const QUrl &url) const
+    {
+        const QFileInfo file(url.toLocalFile());
+        const QString kind = Machine::fileKind(file.filePath());
+        static const QStringList suffixes { "adf", "adz", "dms", "exe", "img", "ima", "st", "gz", "zip" };
+        if (kind == "hd") return kind;
+        if (file.suffix().toLower() == "d64") return "floppy525";
+        return kind == "floppy" && (file.isDir() || suffixes.contains(file.suffix().toLower())) ? kind : QString();
+    }
     Q_INVOKABLE QString fileKind(const QUrl &url) const { return Machine::fileKind(url.toLocalFile()); }
 };

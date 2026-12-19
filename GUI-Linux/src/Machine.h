@@ -7,9 +7,11 @@
 #include <QObject>
 #include <QRectF>
 #include <QSet>
+#include <QSize>
 #include <QTimer>
 #include <QUrl>
 #include <QVariant>
+#include <QVariantAnimation>
 #include <QtQml/qqmlregistration.h>
 #include <array>
 #include <functional>
@@ -42,6 +44,7 @@ class Machine : public QObject {
 
     Q_PROPERTY(bool powered READ powered NOTIFY stateChanged)
     Q_PROPERTY(bool running READ running NOTIFY stateChanged)
+    Q_PROPERTY(bool paused READ paused NOTIFY stateChanged)
     Q_PROPERTY(bool warping READ warping NOTIFY stateChanged)
     Q_PROPERTY(bool hasRom READ hasRom NOTIFY romChanged)
     Q_PROPERTY(QString romTitle READ romTitle NOTIFY romChanged)
@@ -79,6 +82,7 @@ public:
 
     bool powered() const;
     bool running() const;
+    bool paused() const;
     bool warping() const;
     bool hasRom() const;
     QString romTitle() const;
@@ -112,6 +116,9 @@ public:
 
     // Informs the machine about the refresh rate of the monitor
     Q_INVOKABLE void setRefreshRate(qreal hz);
+
+    // Informs the machine about the size of the picture on the screen
+    void setDisplaySize(QSize pixels);
 
     // Returns the value for the activity display: text and level (0 to 1)
     Q_INVOKABLE QVariantMap activity(int type, double gpuFps) const;
@@ -211,6 +218,12 @@ public:
     void press(int keyCode);
     void release(int keyCode);
     void releaseAllKeys();
+
+    // Virtual keyboard
+    Q_INVOKABLE void tapKey(int keyCode);       // Releases all keys shortly after
+    Q_INVOKABLE void toggleKey(int keyCode);
+    Q_INVOKABLE QVariantList pressedKeys() const;
+    Q_INVOKABLE bool hasBootRom() const;        // Indicates an Amiga 1000
     bool moveMouse(qreal dx, qreal dy);
     void mouseButton(Qt::MouseButton button, bool down);
 
@@ -227,7 +240,10 @@ Q_SIGNALS:
     void gameDevicesChanged();
     void snapshotsChanged();
     void workspaceChanged();
-    void flash();                           // A snapshot has been taken or restored
+    void flash(bool restored);              // A snapshot has been taken or restored
+    void keyboardChanged();
+    void consoleChanged();
+    void consoleRequested(bool open);       // RetroShell wants to be shown or hidden
     void shaken();
     void quitRequested();
     void failed(const QString &title, const QString &details);
@@ -243,7 +259,7 @@ private:
     QVariantList floppyInfo() const;
     QVariantList hardDriveInfo() const;
     void process(const CoreMessage &msg);
-    void updateTextureRect();
+    void updateTextureRect(bool animated = false);
     void updateMetrics();
     void saveRoms();
     void exchangeRom(const std::function<void()> &fn);
@@ -291,6 +307,10 @@ private:
 
     // Texture cutout in normalized coordinates, and the largest possible one
     QRectF textureRect, largestRect;
+
+    // Moves the cutout if the X-ray overlay is switched on or off
+    QVariantAnimation zoomAnimation;
+    QSize displaySize;
 
     // Area used by the running software, in texels (for auto-centering)
     QRectF viewport;
