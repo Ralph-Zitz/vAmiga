@@ -49,7 +49,7 @@ The number in parentheses is the phase in which an item is planned.
 ## Video effects
 - [x] Enhancer and upscaler: EPX, xBR (the xBR enhancer skips hires lines, like EPX does)
 - [x] Scanlines, bloom, blur, dot mask, disalignment
-- [x] Flicker fixer (runs at the speed of the Amiga, not of the monitor), X-ray overlay on the GPU
+- [x] Flicker fixer, X-ray overlay on the GPU
 
 UiTest compares the upscalers and the blur with the original algorithms. This needs a
 graphics card: `GUI-Linux/build/uitest effects`

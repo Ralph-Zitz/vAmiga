@@ -60,7 +60,7 @@ class DisplayRenderer : public QQuickRhiItemRenderer {
     EffectChain::Merge merge;
     bool rebuild = true;                    // The effects have changed
     bool paused = false;
-    int interlacedFrames = 0;               // Counter for the flicker effect
+    int flickerCount = 0;                   // Redraws with the flicker effect
 
     long lastFrame = -1;
     bool configured = false;                // The uniforms are up to date
@@ -218,19 +218,27 @@ private:
             merge.weave = frame.lof != frame.prevlof;
             merge.current = frame.lof ? 0 : 1;
 
-            // Darken the two fields of an interlaced picture in turns
-            const bool jitter = merge.weave && effects.flickerFixer;
-            const float weight = jitter ? 1.0f - effects.flickerJitter : 1.0f;
-            const bool first = jitter && interlacedFrames++ % 4 < 2;
-            merge.longScale = first ? weight : 1.0f;
-            merge.shortScale = first ? 1.0f : weight;
-
             gap = lastFrame < 0 ? 0 : frame.nr - lastFrame - 1;
             lastFrame = frame.nr;
         });
 
+        /* Darken the two fields of an interlaced picture in turns. Like in the macOS
+         * app, this happens at the pace of the monitor. The picture stands still in
+         * pause mode.
+         */
+        const bool jitter = merge.weave && effects.flickerFixer && effects.flickerJitter > 0;
+        const bool flicker = jitter && source && source->isActive();
+        if (flicker) {
+            const float weight = 1.0f - effects.flickerJitter;
+            const bool first = flickerCount++ % 4 < 2;
+            merge.longScale = first ? weight : 1.0f;
+            merge.shortScale = first ? 1.0f : weight;
+        } else if (!jitter) {
+            merge.longScale = merge.shortScale = 1.0f;
+        }
+
         // The merged picture is still there if nothing has changed
-        if (fresh || !configured) {
+        if (fresh || flicker || !configured) {
 
             if (!configured) {
                 updates = rhi->nextResourceUpdateBatch();
