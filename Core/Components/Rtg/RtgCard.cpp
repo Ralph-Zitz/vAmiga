@@ -72,6 +72,7 @@ RtgCard::_didReset(bool hard)
     frameCycles = amiga.sec(1.0) / 60;
     frames = 0;
     setMonitor(false);
+    updateDisplay();
 
     if (pluggedIn()) {
 
@@ -89,7 +90,7 @@ RtgCard::_didLoad()
 {
     vram.touchAll();
     chip.updateBanks();
-    setMonitor(monitor);
+    updateDisplay();
 }
 
 i64
@@ -174,8 +175,17 @@ RtgCard::setMonitor(bool value)
 {
     monitor = value;
 
+    /* Denise doesn't draw anything while the card is in use. For this reason, the
+     * picture of the card stays until the next native frame has been completed.
+     */
+    if (value) updateDisplay();
+}
+
+void
+RtgCard::updateDisplay()
+{
     // In run-ahead mode, the primary instance provides the picture
-    if (!isRunAheadInstance()) display.setActive(value);
+    if (!isRunAheadInstance()) display.setActive(monitor);
 }
 
 double
@@ -247,6 +257,12 @@ RtgCard::pokeReg8(u32 addr, u8 value)
 }
 
 void
+RtgCard::serviceEvent()
+{
+    agnus.id[SLOT_RTG] == RTG_PUBLISH ? publish() : serviceVblankEvent();
+}
+
+void
 RtgCard::serviceVblankEvent()
 {
     vblankStart = agnus.clock;
@@ -259,12 +275,29 @@ RtgCard::serviceVblankEvent()
         if (irqEnable) paula.raiseIrq(IrqSource::PORTS);
     }
 
-    // Hand over the picture. In warp mode, most frames can be skipped
+    publish();
+}
+
+void
+RtgCard::publish()
+{
+    auto vblank = vblankStart + frameCycles;
+
+    // In warp mode, most frames can be skipped
     if (monitor && !isRunAheadInstance() && (!emulator.isWarping() || frames % 8 == 0)) {
-        display.publish(vram, chip.getMode(), chip.getPalette(), chip.getCursor());
+
+        if (!display.publish(vram, chip.getMode(), chip.getPalette(), chip.getCursor())) {
+
+            // The GUI is busy. Try again soon instead of delaying the picture by a frame
+            if (auto retry = agnus.clock + MSEC(1); retry < vblank) {
+
+                agnus.scheduleAbs<SLOT_RTG>(retry, RTG_PUBLISH);
+                return;
+            }
+        }
     }
 
-    agnus.scheduleRel<SLOT_RTG>(frameCycles, RTG_VBLANK);
+    agnus.scheduleAbs<SLOT_RTG>(vblank, RTG_VBLANK);
 }
 
 

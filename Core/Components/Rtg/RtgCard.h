@@ -225,6 +225,9 @@ private:
 
     void setMonitor(bool value);
 
+    // Tells the GUI which picture to show
+    void updateDisplay();
+
     // Returns the position of the electron beam (0 = top, 1 = end of frame)
     double beam() const;
 
@@ -235,8 +238,18 @@ private:
 
 public:
 
+    void serviceEvent();
+
+    // Called by Denise when a native frame has been completed
+    void nativeFrameReady() { updateDisplay(); }
+
+private:
+
     // Called at the beginning of each vertical blank
     void serviceVblankEvent();
+
+    // Hands the picture over to the GUI and schedules the next event
+    void publish();
 };
 
 

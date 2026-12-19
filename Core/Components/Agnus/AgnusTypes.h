@@ -494,6 +494,7 @@ enum EventID : u8
     
     // Graphics card
     RTG_VBLANK          = 1,
+    RTG_PUBLISH,
     RTG_EVENT_COUNT,
 
     // Alarm event slot

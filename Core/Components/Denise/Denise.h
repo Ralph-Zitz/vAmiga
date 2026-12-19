@@ -84,6 +84,9 @@ public:
     // Frame skip counter (activated in warp mode)
     isize frameSkips = 0;
 
+    // Indicates that a graphics card drives the monitor. Nothing is drawn then
+    bool hidden = false;
+
     //
     // Registers
     //
@@ -531,6 +534,7 @@ public:
         CLONE(debugger)
 
         CLONE(clock)
+        CLONE(hidden)
 
         CLONE(diwstrt)
         CLONE(diwstop)

@@ -88,6 +88,8 @@ core's MIDI component is not registered in class `Amiga`. This has been left as 
 - [ ] Virtual card for high resolutions
 
 The card lives in `Core/Components/Rtg`. Run-ahead has no effect on its picture.
+While it drives the monitor, Denise draws nothing, which saves about 20 percent of the
+computation time. As in warp mode, collisions with the playfield are not detected then.
 
 Other changes in the core:
 - The format of snapshots has changed. Snapshots of earlier versions and of the macOS app

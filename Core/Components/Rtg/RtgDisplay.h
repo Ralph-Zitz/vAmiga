@@ -24,8 +24,8 @@ namespace vamiga {
  * know yet. Hence, the costs are determined by the amount of data the Amiga
  * has drawn and not by the resolution.
  *
- * The emulator thread never waits. If the GUI is reading, the frame is skipped
- * and the changes are handed over together with the next one.
+ * The emulator thread never waits. If the GUI is reading, publish() does nothing
+ * and returns false. The card tries again a little later then.
  */
 class RtgDisplay {
 
@@ -54,7 +54,7 @@ public:
 
     // Called by the emulator thread
     void setActive(bool value) { active = value; }
-    void publish(VideoMemory &vram, const RtgMode &mode,
+    bool publish(VideoMemory &vram, const RtgMode &mode,
                  const std::array<u32, 256> &palette, const RtgCursor &cursor);
 
     // Called by the GUI

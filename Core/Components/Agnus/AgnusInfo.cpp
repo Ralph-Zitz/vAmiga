@@ -484,6 +484,7 @@ Agnus::eventName(EventSlot slot, EventID id)
 
                 case EVENT_NONE:    return "none";
                 case RTG_VBLANK:    return "RTG_VBLANK";
+                case RTG_PUBLISH:   return "RTG_PUBLISH";
                 default:            return "*** INVALID ***";
             }
             break;

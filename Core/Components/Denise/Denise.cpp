@@ -12,6 +12,7 @@
 #include "Denise.h"
 #include "Agnus.h"
 #include "Amiga.h"
+#include "RtgCard.h"
 
 namespace vamiga {
 
@@ -1606,12 +1607,14 @@ Denise::vsyncHandler()
     if (frameSkips == 0) {
 
         pixelEngine.swapBuffers();
+        if (!hidden) rtgCard.nativeFrameReady();
         frameSkips = emulator.isWarping() ? config.frameSkipping : 0;
 
     } else {
 
         frameSkips--;
     }
+    hidden = rtgCard.isActive();
     
     hflop = true; // ???
     markBorderBufferAsDirty();
@@ -1639,7 +1642,7 @@ Denise::hsyncHandler(isize vpos)
     spriteBplcon0 = initialBplcon0;
 
     // Check if we are below the VBLANK area
-    if (!agnus.inVBlankArea(vpos) && !frameSkips) {
+    if (!agnus.inVBlankArea(vpos) && !frameSkips && !hidden) {
 
         // Translate bitplane data to color register indices
         translate();

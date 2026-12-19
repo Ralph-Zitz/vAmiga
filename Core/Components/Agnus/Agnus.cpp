@@ -672,7 +672,7 @@ Agnus::executeUntil(Cycle cycle) {
                 hd3.serviceHdrEvent <SLOT_HD3> ();
             }
             if (isDue<SLOT_RTG>(cycle)) {
-                rtgCard.serviceVblankEvent();
+                rtgCard.serviceEvent();
             }
             if (isDue<SLOT_MSE1>(cycle)) {
                 controlPort1.mouse.serviceMouseEvent <SLOT_MSE1> ();

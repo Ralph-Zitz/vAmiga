@@ -29,14 +29,14 @@ RtgDisplay::forAreas(const RtgMode &mode, isize limit, F &&func)
     area(0, (mode.height - split + mode.repeat - 1) / mode.repeat);
 }
 
-void
+bool
 RtgDisplay::publish(VideoMemory &vram, const RtgMode &newMode,
                     const std::array<u32, 256> &newPalette, const RtgCursor &newCursor)
 {
     constexpr auto shift = VideoMemory::PAGE_SHIFT;
 
     std::unique_lock lock(mutex, std::try_to_lock);
-    if (!lock) return;
+    if (!lock) return false;
 
     auto next = serial + 1;
     bool changed = false;
@@ -69,6 +69,7 @@ RtgDisplay::publish(VideoMemory &vram, const RtgMode &newMode,
     if (cursor != newCursor) { cursor = newCursor; changed = true; }
 
     if (changed) serial = next;
+    return true;
 }
 
 bool
