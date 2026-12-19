@@ -315,6 +315,13 @@ SerialPort::operator<<(const string &text)
 }
 
 void
+SerialPort::connectMidi(isize output, isize input)
+{
+    amiga.midiManager.setOption(Opt::MIDI_DEVICE_OUT, output);
+    amiga.midiManager.setOption(Opt::MIDI_DEVICE_IN, input);
+}
+
+void
 SerialPort::recordIncomingByte(int byte)
 {
     {   SYNCHRONIZED

@@ -4,6 +4,7 @@
 #include <QCommandLineParser>
 #include <QDir>
 #include <QFile>
+#include <QIcon>
 #include <QMap>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -85,6 +86,7 @@ main(int argc, char *argv[])
     QGuiApplication::setApplicationName("vAmiga");
     QGuiApplication::setApplicationVersion("6.0b1");
     QGuiApplication::setDesktopFileName("vamiga");
+    QGuiApplication::setWindowIcon(QIcon::fromTheme("vamiga"));
 
     QCommandLineParser parser;
     parser.setApplicationDescription("vAmiga - Amiga emulator");

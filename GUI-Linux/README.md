@@ -3,13 +3,12 @@
 A native Linux GUI for the vAmiga core, written in C++ and Qt Quick. The entire
 window is drawn by the graphics card through Vulkan. Audio uses SDL3.
 
-This is work in progress. See [PARITY.md](PARITY.md) for what is still missing
-compared to the macOS app.
+[PARITY.md](PARITY.md) compares it with the macOS app.
 
 ## Building
 
 Requires CMake, a C++20 compiler, Qt 6.8 or later (with Qt Quick and Qt Shader
-Tools), SDL3, wayland-client, and wayland-protocols.
+Tools), SDL3, wayland-client, wayland-protocols, and libxkbcommon. MIDI needs alsa-lib.
 
     cmake -S GUI-Linux -B GUI-Linux/build
     cmake --build GUI-Linux/build --target vamiga -j
@@ -24,6 +23,14 @@ of games or demos make the recorded runs more realistic.
 
 Run the tests with `cmake --build GUI-Linux/build --target guitest uitest` followed by
 `ctest --test-dir GUI-Linux/build -R 'GuiTest|UiTest'`. No window is opened.
+
+## Installing
+
+On Arch Linux, run `makepkg -si` in `GUI-Linux/dist`. This installs a package with a
+menu entry, icons, and file associations. `VAMIGA_OPTIMIZE=1 makepkg -si` creates the
+faster version. On other systems, use
+
+    sudo cmake --install GUI-Linux/build --component vamiga
 
 ## Files
 
@@ -50,9 +57,29 @@ Ctrl+Alt, which are used by the menus.
 | Ctrl+Shift+D      | Dashboard                                     |
 | Ctrl+Shift+,      | Settings                                      |
 | F10, F11          | Step over, step into (in the inspector)       |
+| Ctrl+Shift+V      | Type the text in the clipboard                |
+
+The Amiga keys can be configured in the settings (Controls). If the desktop uses
+Super for its own shortcuts, let the Amiga keys stay down until the next key.
 
 While the mouse is grabbed, the desktop is asked to pass on its own shortcuts,
 so Super reaches the Amiga.
+
+## Two mice
+
+The desktop merges all mice. To use a mouse on its own, select it by its name in the
+menu of a game port. It is taken away from the desktop while the mouse is grabbed.
+This requires access to `/dev/input`:
+
+    sudo usermod -aG input $USER
+
+Log in again afterwards. Note that this allows all of your programs to read the
+keyboard and the mouse.
+
+## MIDI
+
+Select MIDI as the device of the serial port (Settings, Peripherals), and choose the
+input and the output. Software synthesizers such as FluidSynth must be started first.
 
 ## Breakpoints
 

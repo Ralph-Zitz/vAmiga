@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-amiga-adf">
+    <comment>Amiga floppy disk</comment>
+    <icon name="application-x-amiga-adf"/>
+    <glob pattern="*.adf"/>
+  </mime-type>
+  <mime-type type="application/x-amiga-adz">
+    <comment>Compressed Amiga floppy disk</comment>
+    <icon name="application-x-amiga-adf"/>
+    <sub-class-of type="application/gzip"/>
+    <glob pattern="*.adz"/>
+  </mime-type>
+  <mime-type type="application/x-amiga-dms">
+    <comment>Amiga floppy disk (DMS archive)</comment>
+    <icon name="application-x-amiga-adf"/>
+    <magic priority="60"><match type="string" offset="0" value="DMS!"/></magic>
+    <glob pattern="*.dms"/>
+  </mime-type>
+  <!-- Scientific data files use the same suffix, but start differently -->
+  <mime-type type="application/x-amiga-hdf">
+    <comment>Amiga hard disk</comment>
+    <icon name="application-x-amiga-hdf"/>
+    <magic priority="50">
+      <match type="string" offset="0" value="RDSK"/>
+      <match type="big32" offset="0" value="0x444F5300" mask="0xFFFFFFF8"/>
+    </magic>
+    <glob pattern="*.hdf"/>
+  </mime-type>
+  <mime-type type="application/x-amiga-hdz">
+    <comment>Compressed Amiga hard disk</comment>
+    <icon name="application-x-amiga-hdf"/>
+    <sub-class-of type="application/gzip"/>
+    <glob pattern="*.hdz"/>
+  </mime-type>
+  <mime-type type="application/x-vamiga-snapshot">
+    <comment>vAmiga snapshot</comment>
+    <icon name="vamiga"/>
+    <glob pattern="*.vasnap"/>
+  </mime-type>
+  <mime-type type="application/x-vamiga-script">
+    <comment>vAmiga script</comment>
+    <icon name="vamiga"/>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.retrosh"/>
+  </mime-type>
+</mime-info>

@@ -1907,6 +1907,19 @@ public:
     int readIncomingPrintableByte() const;
     /// Reads a character from the data the port has sent (see readIncomingPrintableByte()).
     int readOutgoingPrintableByte() const;
+
+    /** @brief  Returns the names of all MIDI devices of the host
+     *  @param  output  Selects between output and input devices.
+     */
+    static std::vector<string> midiDevices(bool output);
+
+    /** @brief  Connects MIDI devices to the serial port
+     *
+     *  The devices are addressed by their position in the list returned by
+     *  midiDevices(). Use -1 to connect nothing. Call this function again after
+     *  a reset, as this stops the reception of data.
+     */
+    void connectMidi(isize output, isize input) const;
 };
 
 

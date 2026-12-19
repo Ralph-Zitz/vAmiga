@@ -16,6 +16,8 @@
 
 #ifdef __APPLE__
 #include <CoreMIDI/CoreMIDI.h>
+#elif defined(VAMIGA_ALSA)
+#include "AlsaMidi.h"
 #else
 
 // namespace vamiga {
@@ -90,6 +92,7 @@ class MidiManager : public SubComponent {
 public:
 
     using SubComponent::SubComponent;
+    ~MidiManager() { if (clientCreated) shutdownMidi(); }
     
     MidiManager& operator= (const MidiManager& other) {
         return *this;

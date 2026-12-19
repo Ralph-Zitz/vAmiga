@@ -80,11 +80,21 @@ SettingsPage {
     GroupBox {
         title: "Game Ports"
         Layout.fillWidth: true
+        ColumnLayout {
         RowLayout {
             Label { text: "Port 1:" }
             PortMenu { port: 1; device: page.machine.gameDevice1; onSelected: (d) => page.machine.gameDevice1 = d }
             Label { text: "Port 2:" }
             PortMenu { port: 2; device: page.machine.gameDevice2; onSelected: (d) => page.machine.gameDevice2 = d }
+        }
+        Label {
+            Layout.preferredWidth: 420
+            wrapMode: Text.WordWrap
+            opacity: 0.7
+            text: mice.blocked
+                ? "To play with two mice, your user account must belong to the group “input” (see README)."
+                : "To play with two mice, select the second one by its name. It is separated from the first one while the mouse is grabbed."
+        }
         }
     }
     GroupBox {
@@ -109,7 +119,11 @@ SettingsPage {
             columns: 2
             columnSpacing: 12
             Label { text: "Device:" }
-            OptionCombo { machine: page.machine; option: "SER.DEVICE"; choices: [{ text: "None", value: 0 }, { text: "Null modem cable", value: 1 }, { text: "Loopback adapter", value: 2 }, { text: "RetroShell", value: 3 }, { text: "Commander", value: 4 }] }
+            OptionCombo { id: serialDevice; readonly property bool midi: currentValue === 5; machine: page.machine; option: "SER.DEVICE"; choices: [{ text: "None", value: 0 }, { text: "Null modem cable", value: 1 }, { text: "Loopback adapter", value: 2 }, { text: "RetroShell", value: 3 }, { text: "Commander", value: 4 }, { text: "MIDI", value: 5 }] }
+            Label { text: "MIDI output:"; visible: serialDevice.midi }
+            MidiCombo { machine: page.machine; output: true; visible: serialDevice.midi }
+            Label { text: "MIDI input:"; visible: serialDevice.midi }
+            MidiCombo { machine: page.machine; output: false; visible: serialDevice.midi }
             Label { text: "TCP port (null modem):" }
             OptionSpin { machine: page.machine; option: "SRV.PORT"; ids: [4]; from: 0; to: 65535 }
         }

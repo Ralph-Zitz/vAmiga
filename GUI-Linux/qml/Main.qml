@@ -130,6 +130,13 @@ ApplicationWindow {
         else if (kind === "workspace") openWorkspace(url);
         else machine.openFile(url);
     }
+    function paste() {
+        const text = app.clipboardText();
+        if (text) { machine.autoType(text); return }
+        errorDialog.title = "The clipboard contains no text";
+        errorText.text = "Copy a text first. It is then typed on the Amiga’s keyboard.";
+        errorDialog.open();
+    }
     function openWorkspace(url) {
         ask(machine.unsavedFloppies() || machine.unsavedHardDrives(), "Proceed", () => machine.openWorkspace(url));
     }
@@ -261,6 +268,7 @@ ApplicationWindow {
                 text: display.mouseGrabbed ? "Release Mouse" : "Grab Mouse"; shortcut: "Ctrl+Alt+G"
                 onTriggered: display.mouseGrabbed ? display.releaseMouse() : display.grabMouse()
             }
+            Action { text: "Paste"; shortcut: "Ctrl+Shift+V"; enabled: machine.running; onTriggered: window.paste() }
             MenuSeparator {}
             Action {
                 text: machine.running ? "Pause" : "Continue"; shortcut: "Ctrl+Shift+P"; enabled: machine.powered
@@ -402,6 +410,7 @@ ApplicationWindow {
             else if (kind === "hd") window.attachHardDrive(nr, file);
             else window.insertDisk(nr, file);
         }
+        onTextDropped: (text) => machine.autoType(text)
     }
 
     Rectangle {

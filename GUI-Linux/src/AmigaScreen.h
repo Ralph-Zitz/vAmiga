@@ -114,5 +114,7 @@ private:
     void saveScreenshot(const QImage &image);
     void cursorMoved();
     void updateEffects();
+    void captureMice();
+    bool capturing = false;
     void reportSize();
 };

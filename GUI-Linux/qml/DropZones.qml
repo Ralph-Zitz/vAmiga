@@ -21,6 +21,9 @@ DropArea {
     // The file has been dropped into a drive, or somewhere else (nr = -1)
     signal fileDropped(url file, int nr)
 
+    // A text has been dropped, which is typed on the keyboard
+    signal textDropped(string text)
+
     function isEnabled(nr) {
         if (kind === "hd") return nr === 0 || drives[nr].connected;
         return drives[nr].connected && (machine.option("DRIVE.TYPE", nr) === 2) === small;
@@ -35,7 +38,7 @@ DropArea {
 
     onEntered: (drag) => {
         hovered = -1;
-        if (!drag.hasUrls) { drag.accepted = false; return; }
+        if (!drag.hasUrls) { drag.accepted = drag.hasText && machine.running; return; }
         const url = drag.urls[0];
         const type = app.diskKind(url);
         if (type) {
@@ -51,6 +54,7 @@ DropArea {
         const refused = nr >= 0 && !isEnabled(nr);
         open = false;
         hovered = -1;
+        if (!drop.hasUrls && drop.hasText) { textDropped(drop.text); return; }
         if (!drop.hasUrls || refused) { drop.accepted = false; return; }
         fileDropped(drop.urls[0], nr);
     }

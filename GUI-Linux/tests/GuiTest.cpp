@@ -9,7 +9,13 @@
 #include <QTemporaryDir>
 #include <QtTest>
 #include <random>
-#include <linux/input-event-codes.h>
+#include <linux/uinput.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#ifdef VAMIGA_ALSA
+#include <alsa/asoundlib.h>
+#endif
 #include "VAmiga.h"
 #include "AmigaScreen.h"
 #include "AudioOutput.h"
@@ -18,6 +24,8 @@
 #include "DisplayMode.h"
 #include "FrameSource.h"
 #include "GamePads.h"
+#include "HostLayout.h"
+#include "Mice.h"
 #include "ImageFile.h"
 #include "Inspector.h"
 #include "LogicView.h"
@@ -34,6 +42,15 @@ class GuiTest : public QObject {
     Q_OBJECT
 
     std::unique_ptr<QTemporaryDir> home;
+
+    // Waits until the Amiga reads its keyboard, whose buffer only holds a few keys
+    static void boot(Machine &machine)
+    {
+        machine.installAros();
+        machine.setOption("AMIGA.WARP_MODE", 2);
+        QTRY_VERIFY_WITH_TIMEOUT(machine.core()->amiga.getInfo().frame > 1000, 60000);
+        machine.setOption("AMIGA.WARP_MODE", 1);
+    }
 
     static void sendKey(QObject *target, QEvent::Type type, int code)
     {
@@ -608,6 +625,297 @@ private Q_SLOTS:
         QTRY_VERIFY(keyboard.isPressed(0x28));
         sendKey(&screen, QEvent::KeyRelease, KEY_L);
     }
+
+    void amigaKeys()
+    {
+        Machine machine;
+        AmigaScreen screen;
+        boot(machine);
+        screen.setMachine(&machine);
+        auto &keyboard = machine.core()->keyboard;
+        auto &prefs = Preferences::instance();
+        const auto press = [&](int key) { sendKey(&screen, QEvent::KeyPress, key); };
+        const auto release = [&](int key) { sendKey(&screen, QEvent::KeyRelease, key); };
+
+        // Super + Alt. The Alt key decides about the side, in any order
+        prefs.set("Controls.AmigaKeys", 1);
+        press(KEY_LEFTMETA);
+        QTest::qWait(50);
+        QVERIFY(!keyboard.isPressed(0x66));
+        press(KEY_RIGHTALT);
+        QTRY_VERIFY(keyboard.isPressed(0x67));
+        QVERIFY(!keyboard.isPressed(0x65) && !keyboard.isPressed(0x66));
+        release(KEY_RIGHTALT);
+        QTRY_VERIFY(!keyboard.isPressed(0x67));
+        release(KEY_LEFTMETA);
+
+        press(KEY_LEFTALT);
+        QTRY_VERIFY(keyboard.isPressed(0x64));
+        press(KEY_LEFTMETA);
+        QTRY_VERIFY(keyboard.isPressed(0x66) && !keyboard.isPressed(0x64));
+        release(KEY_LEFTALT);
+        release(KEY_LEFTMETA);
+        QTRY_VERIFY(!keyboard.isPressed(0x66) && !keyboard.isPressed(0x64));
+
+        // Other keys always work
+        prefs.set("Controls.AmigaKeys", 2);
+        press(KEY_LEFTMETA);
+        press(KEY_RIGHTCTRL);
+        QTRY_VERIFY(keyboard.isPressed(0x67) && !keyboard.isPressed(0x66));
+        release(KEY_LEFTMETA);
+        release(KEY_RIGHTCTRL);
+        QTRY_VERIFY(!keyboard.isPressed(0x67));
+
+        // Press once to hold the key until another one has been typed
+        prefs.set("Controls.AmigaKeys", 0);
+        prefs.set("Controls.AmigaKeysLock", 1);
+        press(KEY_LEFTMETA);
+        release(KEY_LEFTMETA);
+        QTest::qWait(100);
+        QVERIFY(keyboard.isPressed(0x66));
+        press(KEY_LEFTSHIFT);
+        QTest::qWait(150);
+        QVERIFY(keyboard.isPressed(0x66));
+        press(KEY_N);
+        QTRY_VERIFY(keyboard.isPressed(0x36));
+        QTRY_VERIFY(!keyboard.isPressed(0x66));
+        QVERIFY(keyboard.isPressed(0x36) && keyboard.isPressed(0x60));
+        release(KEY_N);
+        release(KEY_LEFTSHIFT);
+
+        // Pressing it twice gives it up
+        press(KEY_LEFTMETA);
+        release(KEY_LEFTMETA);
+        QTRY_VERIFY(keyboard.isPressed(0x66));
+        press(KEY_LEFTMETA);
+        release(KEY_LEFTMETA);
+        QTRY_VERIFY(!keyboard.isPressed(0x66));
+    }
+
+    void hostLayout()
+    {
+        auto &layout = HostLayout::instance();
+        const auto find = [&](char32_t c) {
+            const auto key = layout.find(c);
+            return key ? std::pair(int(key->scanCode) - 8, key->shift) : std::pair(0, false);
+        };
+        layout.setLayout("us");
+        QCOMPARE(find(U'a'), std::pair(KEY_A, false));
+        QCOMPARE(find(U'A'), std::pair(KEY_A, true));
+        QCOMPARE(find(U'*'), std::pair(KEY_8, true));
+        QCOMPARE(find(U'-'), std::pair(KEY_MINUS, false));
+        QCOMPARE(find(U'\n'), std::pair(KEY_ENTER, false));
+        QVERIFY(!layout.find(U'ø'));
+
+        layout.setLayout("de");
+        QCOMPARE(find(U'z'), std::pair(KEY_Y, false));
+        QCOMPARE(find(U'ö'), std::pair(KEY_SEMICOLON, false));
+        layout.setLayout("dk");
+        QCOMPARE(find(U'ø'), std::pair(KEY_APOSTROPHE, false));
+        QCOMPARE(find(U'/'), std::pair(KEY_7, true));
+        layout.setLayout("us");
+    }
+
+    void autoTyping()
+    {
+        Machine machine;
+        boot(machine);
+        HostLayout::instance().setLayout("us");
+        QCOMPARE(machine.autoType("Hi!\r\nø"), 4);
+
+        // Watch the keys go down
+        QList<int> keys;
+        std::array<bool, 128> down {};
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < 1500) {
+            for (int i = 0; i < 128; i++) {
+                const bool now = machine.core()->keyboard.isPressed(KeyCode(i));
+                if (std::exchange(down[size_t(i)], now) != now && now) keys.append(i);
+            }
+            QThread::usleep(500);
+        }
+        QCOMPARE(keys, (QList<int> { 0x60, 0x25, 0x17, 0x60, 0x01, 0x44 }));
+        QVERIFY(std::none_of(down.begin(), down.end(), [](bool b) { return b; }));
+
+        // Long texts are cut off, but no key gets lost
+        machine.setOption("AMIGA.WARP_MODE", 1);
+        QCOMPARE(machine.autoType(QString("xY").repeated(500)), 259);
+        int count = 0;
+        timer.start();
+        for (bool x = false, y = false; timer.elapsed() < 17000; QThread::usleep(500)) {
+            const bool nowX = machine.core()->keyboard.isPressed(0x32), nowY = machine.core()->keyboard.isPressed(0x15);
+            count += (nowX && !x) + (nowY && !y);
+            x = nowX;
+            y = nowY;
+        }
+        QCOMPARE(count, 256);
+    }
+
+    void severalMice()
+    {
+        const int fd = ::open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+        if (fd < 0) QSKIP("No access to /dev/uinput");
+        const auto cleanup = qScopeGuard([&] { ::close(fd); });
+
+        for (const int bit : { EV_REL, EV_KEY }) ioctl(fd, UI_SET_EVBIT, bit);
+        for (const int bit : { REL_X, REL_Y }) ioctl(fd, UI_SET_RELBIT, bit);
+        for (const int bit : { BTN_LEFT, BTN_RIGHT, BTN_MIDDLE }) ioctl(fd, UI_SET_KEYBIT, bit);
+        uinput_setup setup {};
+        setup.id.bustype = BUS_VIRTUAL;
+        std::strcpy(setup.name, "vAmiga test mouse");
+        QVERIFY(ioctl(fd, UI_DEV_SETUP, &setup) == 0 && ioctl(fd, UI_DEV_CREATE) == 0);
+        const auto send = [&](int type, int code, int value) {
+            input_event event {};
+            event.type = quint16(type);
+            event.code = quint16(code);
+            event.value = value;
+            QCOMPARE(::write(fd, &event, sizeof(event)), ssize_t(sizeof(event)));
+        };
+
+        auto &mice = Mice::instance();
+        const auto slotOf = [&] {
+            for (const auto &m : mice.devices()) if (m.toMap()["name"] == "vAmiga test mouse") return m.toMap()["slot"].toInt();
+            return -1;
+        };
+        // Found without asking for it
+        for (int i = 0; i < 40 && slotOf() < 0; i++) QTest::qWait(100);
+        if (slotOf() < 0 && mice.blocked()) QSKIP("No access to /dev/input");
+        const int slot = slotOf();
+        QVERIFY(slot >= Mice::firstSlot);
+
+        Machine machine;
+        machine.installAros();
+        QQuickWindow window;
+        window.resize(800, 600);
+        window.show();
+        AmigaScreen screen(window.contentItem());
+        screen.setSize({ 800, 600 });
+        screen.setMachine(&machine);
+        machine.setGameDevice2(slot);
+        QVERIFY(!mice.isCaptured(slot));
+
+        // The mouse only belongs to the emulator while the pointer is grabbed
+        screen.grabMouse();
+        QTRY_VERIFY(mice.isCaptured(slot));
+        const auto joydat = [&](int port) {
+            return (port == 2 ? machine.core()->controlPort2 : machine.core()->controlPort1).getInfo().joydat;
+        };
+        const auto before1 = joydat(1), before2 = joydat(2);
+        send(EV_REL, REL_X, 40);
+        send(EV_REL, REL_Y, 20);
+        send(EV_SYN, SYN_REPORT, 0);
+        QTRY_VERIFY(joydat(2) != before2);
+        QCOMPARE(joydat(1), before1);
+
+        // The left button pulls down a line of CIA A
+        const auto fire = [&] { return (machine.core()->ciaA.getInfo().portA.port & 0x80) == 0; };
+        QVERIFY(!fire());
+        send(EV_KEY, BTN_LEFT, 1);
+        send(EV_SYN, SYN_REPORT, 0);
+        QTRY_VERIFY(fire());
+
+        // No button gets stuck, and the desktop gets the mouse back
+        screen.releaseMouse();
+        QTRY_VERIFY(!fire());
+        QVERIFY(!mice.isCaptured(slot));
+
+        // A held button delays the takeover
+        screen.grabMouse();
+        QTest::qWait(100);
+        QVERIFY(!mice.isCaptured(slot));
+        send(EV_KEY, BTN_LEFT, 0);
+        send(EV_SYN, SYN_REPORT, 0);
+        QTRY_VERIFY(mice.isCaptured(slot));
+
+        // Unplugging
+        ioctl(fd, UI_DEV_DESTROY);
+        for (int i = 0; i < 40 && slotOf() >= 0; i++) QTest::qWait(100);
+        QCOMPARE(slotOf(), -1);
+        QVERIFY(!mice.isCaptured(slot));
+        screen.releaseMouse();
+    }
+
+#ifdef VAMIGA_ALSA
+    void midi()
+    {
+        // Act as a synthesizer with a keyboard
+        snd_seq_t *seq = nullptr;
+        if (snd_seq_open(&seq, "default", SND_SEQ_OPEN_DUPLEX, SND_SEQ_NONBLOCK) < 0) QSKIP("No MIDI support");
+        const auto cleanup = qScopeGuard([&] { snd_seq_close(seq); });
+        snd_seq_set_client_name(seq, "Test Synth");
+        const int port = snd_seq_create_simple_port(seq, "Test Synth Port",
+            SND_SEQ_PORT_CAP_READ | SND_SEQ_PORT_CAP_SUBS_READ | SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE,
+            SND_SEQ_PORT_TYPE_MIDI_GENERIC);
+        QVERIFY(port >= 0);
+
+        Machine machine;
+        machine.installAros();
+        machine.core()->retroShell.press("debugger\n");
+        const auto out = machine.midiDevices(true), in = machine.midiDevices(false);
+        qInfo() << out << in;
+        QVERIFY(out.contains("Test Synth Port") && in.contains("Test Synth Port"));
+        QCOMPARE(machine.midiDevice(true), 0);
+        machine.setOption("SER.DEVICE", 5);
+        machine.setMidiDevice(true, int(out.indexOf("Test Synth Port")));
+        machine.setMidiDevice(false, int(in.indexOf("Test Synth Port")));
+
+        const auto poke = [&](quint32 reg, quint32 value) {
+            machine.core()->retroShell.press(QString("w.w $%1 $%2\n").arg(value, 0, 16).arg(0xDFF000 + reg, 0, 16).toStdString());
+            QTest::qWait(30);
+        };
+        const auto roundTrip = [&] {
+
+            // Amiga to synthesizer: a note, and a system exclusive message
+            snd_seq_event_t *event = nullptr;
+            while (snd_seq_event_input(seq, &event) >= 0) { }
+            poke(0x32, 113);
+            for (const quint32 byte : { 0x90, 0x3C, 0x64, 0xF0, 0x43, 0x12, 0xF7 }) poke(0x30, 0x100 | byte);
+            const auto receive = [&](int type) {
+                for (int i = 0; i < 100; i++) {
+                    if (snd_seq_event_input(seq, &event) >= 0 && event->type == type) return true;
+                    QTest::qWait(10);
+                }
+                return false;
+            };
+            if (!receive(SND_SEQ_EVENT_NOTEON)) return QString("no note");
+            if (event->data.note.note != 0x3C || event->data.note.velocity != 0x64) return QString("wrong note");
+            if (!receive(SND_SEQ_EVENT_SYSEX)) return QString("no sysex");
+            if (QByteArray(static_cast<char *>(event->data.ext.ptr), event->data.ext.len).toHex() != "f04312f7") return QString("wrong sysex");
+
+            // Synthesizer to Amiga. The serial port only records printable bytes
+            while (machine.core()->serialPort.readIncomingPrintableByte() >= 0) { }
+            snd_seq_event_t note;
+            snd_seq_ev_clear(&note);
+            snd_seq_ev_set_source(&note, (unsigned char)port);
+            snd_seq_ev_set_subs(&note);
+            snd_seq_ev_set_direct(&note);
+            snd_seq_ev_set_noteon(&note, 0, 'A', 'B');
+            snd_seq_event_output_direct(seq, &note);
+            QString text;
+            for (int i = 0; i < 100 && text.size() < 2; i++) {
+                const int c = machine.core()->serialPort.readIncomingPrintableByte();
+                if (c >= 0) text.append(QChar(c)); else QTest::qWait(10);
+            }
+            return text == "AB" ? QString() : "received: " + text;
+        };
+        QCOMPARE(roundTrip(), QString());
+
+        // The connection survives a reset and a restart
+        machine.reset();
+        QTest::qWait(300);
+        QCOMPARE(roundTrip(), QString());
+        machine.togglePower();
+        QTRY_VERIFY(!machine.powered());
+        machine.togglePower();
+        QTRY_VERIFY(machine.powered());
+        QTest::qWait(300);
+        QCOMPARE(roundTrip(), QString());
+
+        machine.setMidiDevice(true, -1);
+        QCOMPARE(machine.midiDevice(true), -1);
+    }
+#endif
 
     void gamepads()
     {

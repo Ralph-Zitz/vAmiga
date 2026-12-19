@@ -1,6 +1,7 @@
 // This file is part of vAmiga for Linux
 // Licensed under the GNU General Public License v3 or later
 
+#include <QClipboard>
 #include <QMimeData>
 #include <QQuickItem>
 #include <QQuickStyle>
@@ -205,6 +206,23 @@ private Q_SLOTS:
             QVERIFY2(click(dialog, page), qPrintable(page));
             QVERIFY(dialog->title().endsWith(page));
         }
+
+        // The MIDI menus are only shown if they are needed
+        QVERIFY(click(dialog, "Peripherals"));
+        const auto midiMenus = [&] {
+            int count = 0;
+            std::function<void(QQuickItem *)> visit = [&](QQuickItem *item) {
+                if (QString(item->metaObject()->className()).startsWith("MidiCombo") && item->isVisible()) count++;
+                for (auto *child : item->childItems()) visit(child);
+            };
+            visit(dialog->contentItem());
+            return count;
+        };
+        QCOMPARE(midiMenus(), 0);
+        machine->setOption("SER.DEVICE", 5);
+        QTRY_COMPARE(midiMenus(), 2);
+        machine->setOption("SER.DEVICE", 0);
+        QTRY_COMPARE(midiMenus(), 0);
 
         // Record a key
         QVERIFY(click(dialog, "Controls"));
@@ -536,6 +554,34 @@ private Q_SLOTS:
         QVERIFY(!df(0)["hasDisk"].toBool() && !df(3)["hasDisk"].toBool());
         drop(0);
         QTRY_VERIFY(df(0)["hasDisk"].toBool());
+
+        // Text is typed on the keyboard
+        mime.clear();
+        mime.setText("a");
+        if (!machine->running()) machine->toggleRun();
+        QTRY_VERIFY(machine->running());
+
+        // Let the Amiga start up, because nobody reads the keyboard before
+        machine->setOption("AMIGA.WARP_MODE", 2);
+        QTRY_VERIFY_WITH_TIMEOUT(machine->core()->amiga.getInfo().frame > 1000, 60000);
+        machine->setOption("AMIGA.WARP_MODE", 1);
+        // Each key is down for a fiftieth of a second
+        const auto typed = [&](int code) {
+            for (int i = 0; i < 3000; i++) {
+                if (machine->core()->keyboard.isPressed(vamiga::KeyCode(code))) return true;
+                QCoreApplication::processEvents();
+                QThread::usleep(500);
+            }
+            return false;
+        };
+        drop(0);
+        QVERIFY(typed(0x20));
+        QTRY_VERIFY(machine->pressedKeys().isEmpty());
+
+        QGuiApplication::clipboard()->setText("b");
+        QVERIFY(QMetaObject::invokeMethod(window, "paste"));
+        QVERIFY(typed(0x35));
+        QTRY_VERIFY(machine->pressedKeys().isEmpty());
     }
 
     void animations()

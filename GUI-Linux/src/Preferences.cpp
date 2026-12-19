@@ -41,9 +41,17 @@ fallbacks()
         { "Controls.DisconnectKeys", "1" },
         { "Controls.CapsLockWarp", "0" },
 
+        // 0 = Super, 1 = Super + Alt, 2 = none of them
+        { "Controls.AmigaKeys", "0" },
+        { "Controls.AmigaKeysLock", "0" },
+
         { "Devices.Schemes", "" },
         { "Peripherals.GameDevice1", "0" },
         { "Peripherals.GameDevice2", "-1" },
+
+        // Names of MIDI devices. The first one is used if nothing is given
+        { "Peripherals.MidiOut", "" },
+        { "Peripherals.MidiIn", "" },
 
         { "View.StatusBar", "1" },
         { "View.ToolBar", "1" },

@@ -1,0 +1,36 @@
+# Arch Linux package of the sources in this repository. Run in this directory:
+#
+#     makepkg -si
+#
+# With "VAMIGA_OPTIMIZE=1 makepkg -si", the emulator is tuned by profiles of real runs (see
+# optimize.sh). This takes about 20 minutes and opens windows while the profiles are recorded.
+
+pkgname=vamiga
+pkgver=6.0b1
+pkgrel=1
+pkgdesc='Emulates a classic Commodore Amiga'
+arch=(x86_64 aarch64)
+url='https://dirkwhoffmann.github.io/vAmiga'
+license=(GPL-3.0-or-later MPL-2.0)
+depends=(gcc-libs glibc qt6-base qt6-declarative qt6-svg sdl3 wayland libxkbcommon alsa-lib zlib
+         vulkan-icd-loader hicolor-icon-theme)
+makedepends=(cmake qt6-shadertools wayland-protocols)
+optdepends=('vulkan-driver: rendering with Vulkan (OpenGL is used otherwise)')
+
+# The build files turn on link-time optimization where it is useful
+options=(!lto !debug)
+
+build() {
+  local source="$startdir/.."
+  cmake -S "$source" -B "$srcdir/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+  if [[ -n "$VAMIGA_OPTIMIZE" ]]; then
+    BUILD_DIR="$srcdir/build" "$source/optimize.sh"
+  else
+    cmake --build "$srcdir/build" --target vamiga
+  fi
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install "$srcdir/build" --component vamiga
+  install -Dm644 "$startdir/../README.md" "$pkgdir/usr/share/doc/vamiga/README.md"
+}

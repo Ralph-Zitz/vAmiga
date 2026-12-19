@@ -1085,6 +1085,25 @@ SerialPortAPI::readOutgoingPrintableByte() const
     return serialPort->readOutgoingPrintableByte();
 }
 
+std::vector<string>
+SerialPortAPI::midiDevices(bool output)
+{
+    std::vector<string> result;
+    const auto count = isize(output ? MidiManager::getOutputCount() : MidiManager::getInputCount());
+
+    for (isize i = 0; i < count; i++) {
+        result.push_back(output ? MidiManager::getOutputName(ItemCount(i)) : MidiManager::getInputName(ItemCount(i)));
+    }
+    return result;
+}
+
+void
+SerialPortAPI::connectMidi(isize output, isize input) const
+{
+    VAMIGA_PUBLIC_SUSPEND
+    serialPort->connectMidi(output, input);
+}
+
 
 //
 // Ports (VideoPort)

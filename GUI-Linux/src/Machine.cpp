@@ -13,6 +13,8 @@
 #include "AudioOutput.h"
 #include "FrameSource.h"
 #include "GamePads.h"
+#include "HostLayout.h"
+#include "Mice.h"
 #include "KeyMap.h"
 #include "MachineSupport.h"
 #include "Preferences.h"
@@ -110,6 +112,7 @@ Machine::Machine(QObject *parent) : QObject(parent), emu(makeEmulator())
 {
     auto &prefs = Preferences::instance();
     gameDevices = { prefs.number("Peripherals.GameDevice1"), prefs.number("Peripherals.GameDevice2") };
+    midiNames = { prefs.text("Peripherals.MidiIn"), prefs.text("Peripherals.MidiOut") };
     connect(&GamePads::instance(), &GamePads::action, this, &Machine::triggerDevice);
     connect(&GamePads::instance(), &GamePads::devicesChanged, this, &Machine::gameDevicesChanged);
 
@@ -136,6 +139,10 @@ Machine::Machine(QObject *parent) : QObject(parent), emu(makeEmulator())
 
     frames = std::make_shared<FrameSource>(emu);
     connect(this, &Machine::optionsChanged, this, &Machine::configureFrames);
+    connect(this, &Machine::optionsChanged, this, [this] {
+        const auto device = emu->get(Opt::SER_DEVICE);
+        if (std::exchange(serialDevice, device) != device) connectMidi();
+    });
 
     // The state of the drives changes quickly. Nobody can read it faster than this
     driveTimer.setSingleShot(true);
@@ -543,7 +550,7 @@ Machine::triggerDevice(int device, int action)
 
         if (gameDevices[size_t(port)] != device) continue;
         auto &control = port ? emu->controlPort2 : emu->controlPort1;
-        if (device == 0) {
+        if (device == 0 || Mice::isMouse(device)) {
             control.mouse.trigger(GamePadAction(action));
         } else {
             control.joystick.trigger(GamePadAction(action));
@@ -557,7 +564,7 @@ Machine::releaseKeyset(int port)
     const int device = gameDevices[size_t(port)];
     if (device < 0) return;
 
-    if (device == 0) {
+    if (device == 0 || Mice::isMouse(device)) {
         for (const auto a : { GamePadAction::RELEASE_LEFT, GamePadAction::RELEASE_MIDDLE, GamePadAction::RELEASE_RIGHT }) {
             triggerDevice(device, int(a));
         }
@@ -572,7 +579,16 @@ void
 Machine::releaseAllKeys()
 {
     emu->keyboard.releaseAll();
+    actingKeys.clear();
+    waitingKeys.clear();
+    heldModifiers.clear();
     for (int port = 0; port < 2; port++) if (gameDevices[size_t(port)] < 3) releaseKeyset(port);
+}
+
+void
+Machine::releaseMice()
+{
+    for (int port = 0; port < 2; port++) if (Mice::isMouse(gameDevices[size_t(port)])) releaseKeyset(port);
 }
 
 void
@@ -630,30 +646,143 @@ Machine::hostKey(int key, bool down)
         if (prefs.flag("Controls.DisconnectKeys")) return;
     }
 
+    if (handleAmigaKeys(key, down)) return;
+
     if (const int code = amigaKeyCode(quint32(key) + 8); code >= 0) {
+
         if (down) press(code); else release(code);
+
+        /* Once another key has been typed, the Amiga keys go up again. The core's own
+         * delay is of no use here, as it lets go of all other keys, too.
+         */
+        const bool modifier = code >= 0x60 && code <= 0x67;
+        if (down && !modifier) {
+            for (const int waiting : std::exchange(waitingKeys, {})) {
+                QTimer::singleShot(50, this, [this, waiting] {
+                    if (!waitingKeys.contains(waiting) && !actingKeys.values().contains(waiting)) release(waiting);
+                });
+            }
+        }
     }
 }
 
+// Lets certain keys act as the Amiga keys. Returns true if the key has been handled
 bool
-Machine::moveMouse(qreal dx, qreal dy)
+Machine::handleAmigaKeys(int key, bool down)
 {
-    const bool shaken = emu->controlPort1.mouse.detectShakeDxDy(dx, dy);
-    if (gameDevices[0] == 0) emu->controlPort1.mouse.setDxDy(dx, dy);
-    if (gameDevices[1] == 0) emu->controlPort2.mouse.setDxDy(dx, dy);
+    const auto &prefs = Preferences::instance();
+    const int mode = prefs.number("Controls.AmigaKeys");
+    const bool lock = prefs.flag("Controls.AmigaKeysLock");
+    const bool super = key == KEY_LEFTMETA || key == KEY_RIGHTMETA;
+    const bool alt = key == KEY_LEFTALT || key == KEY_RIGHTALT;
+
+    if (!down) {
+
+        heldModifiers.remove(key);
+        if (!actingKeys.contains(key)) return super;
+        const int code = actingKeys.take(key);
+        if (!waitingKeys.contains(code) && !actingKeys.values().contains(code)) release(code);
+        return true;
+    }
+
+    const auto held = [this](int left, int right) {
+        return heldModifiers.contains(right) ? right : heldModifiers.contains(left) ? left : 0;
+    };
+    int code = amigaKeyCode(quint32(key) + 8);
+    if (super || alt) {
+
+        heldModifiers.insert(key);
+        if (mode == 2) return super;
+        if (mode == 0 && alt) return false;
+        if (mode == 1) {
+
+            // The Alt key decides about the side
+            const int other = super ? held(KEY_LEFTALT, KEY_RIGHTALT) : held(KEY_LEFTMETA, KEY_RIGHTMETA);
+            if (!other) return super;
+            if (super) release(amigaKeyCode(quint32(other) + 8));
+            code = (super ? other : key) == KEY_LEFTALT ? 0x66 : 0x67;
+        }
+    }
+    if (code != 0x66 && code != 0x67) return false;
+
+    actingKeys[key] = code;
+    if (!lock) {
+        press(code);
+    } else if (waitingKeys.remove(code)) {
+        release(code);
+        actingKeys.remove(key);
+    } else {
+        waitingKeys.insert(code);
+        press(code);
+    }
+    return true;
+}
+
+int
+Machine::autoType(const QString &text)
+{
+    if (!running()) return 0;
+
+    constexpr int maxLength = 256;
+    constexpr int shiftKey = 0x60;
+    constexpr double step = 0.02;
+
+    auto characters = QString(text).replace("\r\n", "\n").replace('\r', '\n').toUcs4();
+    if (characters.size() > maxLength) {
+        characters.resize(maxLength);
+        for (int i = 0; i < 3; i++) characters.append(U'.');
+    }
+
+    // Let go of the keys that have triggered this function
+    releaseAllKeys();
+
+    double delay = step;
+    bool shifted = false;
+    int count = 0;
+    const auto setShift = [&](bool value) {
+        if (shifted == value) return;
+        if (value) emu->keyboard.press(shiftKey, delay); else emu->keyboard.release(shiftKey, delay);
+        delay += step;
+        shifted = value;
+    };
+    for (const char32_t c : std::as_const(characters)) {
+
+        const auto key = HostLayout::instance().find(c);
+        if (!key) continue;
+        const auto code = KeyCode(amigaKeyCode(key->scanCode));
+        setShift(key->shift);
+        emu->keyboard.press(code, delay);
+        emu->keyboard.release(code, delay + step);
+        delay += 2 * step;
+        count++;
+    }
+    setShift(false);
+    return count;
+}
+
+bool
+Machine::moveMouse(qreal dx, qreal dy, int device)
+{
+    if (device && gameDevices[0] != device && gameDevices[1] != device) return false;
+
+    // Each mouse has its own shake detector
+    auto &port = gameDevices[1] == device ? emu->controlPort2 : emu->controlPort1;
+    const bool shaken = port.mouse.detectShakeDxDy(dx, dy);
+    if (gameDevices[0] == device) emu->controlPort1.mouse.setDxDy(dx, dy);
+    if (gameDevices[1] == device) emu->controlPort2.mouse.setDxDy(dx, dy);
     return shaken;
 }
 
 void
-Machine::mouseButton(Qt::MouseButton button, bool down)
+Machine::mouseButton(Qt::MouseButton button, bool down, int device)
 {
     switch (button) {
         case Qt::LeftButton:
-            triggerDevice(0, int(down ? GamePadAction::PRESS_LEFT : GamePadAction::RELEASE_LEFT)); break;
+            triggerDevice(device, int(down ? GamePadAction::PRESS_LEFT : GamePadAction::RELEASE_LEFT)); break;
         case Qt::RightButton:
-            triggerDevice(0, int(down ? GamePadAction::PRESS_RIGHT : GamePadAction::RELEASE_RIGHT)); break;
+            triggerDevice(device, int(down ? GamePadAction::PRESS_RIGHT : GamePadAction::RELEASE_RIGHT)); break;
         case Qt::MiddleButton:
-            triggerDevice(0, int(down ? GamePadAction::PRESS_MIDDLE : GamePadAction::RELEASE_MIDDLE)); break;
+            triggerDevice(device, int(down ? GamePadAction::PRESS_MIDDLE : GamePadAction::RELEASE_MIDDLE)); break;
         default: break;
     }
 }
@@ -679,7 +808,13 @@ Machine::process(const CoreMessage &msg)
 
     switch (Msg(msg.type)) {
 
-        case Msg::POWER: case Msg::RUN: case Msg::RESET: case Msg::STEP:
+        case Msg::RESET:
+
+            // The core stops listening to MIDI devices
+            connectMidi();
+            [[fallthrough]];
+
+        case Msg::POWER: case Msg::RUN: case Msg::STEP:
             infoText.clear();
             Q_EMIT stateChanged();
             break;
@@ -774,6 +909,7 @@ Machine::process(const CoreMessage &msg)
                 Q_EMIT failed(tr("The snapshot could not be restored"), msg.error);
                 break;
             }
+            connectMidi();
             updateTextureRect();
             updateInspection(inspectionMask != 0);
             Q_EMIT flash(true);

@@ -13,6 +13,7 @@
 #include "FrameSource.h"
 #include "ImageFile.h"
 #include "PointerLock.h"
+#include "Mice.h"
 #include "Preferences.h"
 #include <algorithm>
 #include <numeric>
@@ -356,7 +357,17 @@ AmigaScreen::AmigaScreen(QQuickItem *parent) : QQuickRhiItem(parent)
         // Make the speed independent of the window size
         if (m_machine->moveMouse(dx * 800.0 / width(), dy * 600.0 / height())) mouseShaken();
     });
+    connect(&Mice::instance(), &Mice::moved, this, [this](int slot, qreal dx, qreal dy) {
+
+        if (!m_machine || !mouseGrabbed() || width() <= 0 || height() <= 0) return;
+        if (m_machine->moveMouse(dx * 800.0 / width(), dy * 600.0 / height(), slot)) mouseShaken();
+    });
+    connect(&Mice::instance(), &Mice::button, this, [this](int slot, Qt::MouseButton button, bool down) {
+        if (m_machine && mouseGrabbed()) m_machine->mouseButton(button, down, slot);
+    });
+    connect(&Mice::instance(), &Mice::devicesChanged, this, &AmigaScreen::captureMice);
     connect(&lock, &PointerLock::unlocked, this, [this] {
+        captureMice();
         unsetCursor();
         Q_EMIT mouseGrabbedChanged();
     });
@@ -380,6 +391,7 @@ AmigaScreen::setMachine(Machine *machine)
         connect(machine, &Machine::stateChanged, this, &QQuickItem::update);
 
         connect(machine, &Machine::optionsChanged, this, &AmigaScreen::updateEffects);
+        connect(machine, &Machine::gameDevicesChanged, this, &AmigaScreen::captureMice);
         updateEffects();
         reportSize();
     }
@@ -468,7 +480,24 @@ AmigaScreen::grabMouse()
     if (mouseGrabbed() || !window() || !PointerLock::instance().lock(window())) return;
     forceActiveFocus();
     setCursor(Qt::BlankCursor);
+    captureMice();
     Q_EMIT mouseGrabbedChanged();
+}
+
+// Mice that are assigned to a port on their own are read directly
+void
+AmigaScreen::captureMice()
+{
+    if (mouseGrabbed() && m_machine) {
+        Mice::instance().capture({ m_machine->gameDevice1(), m_machine->gameDevice2() });
+        capturing = true;
+    } else if (capturing) {
+        Mice::instance().capture({});
+        capturing = false;
+
+        // No button must stay down
+        if (m_machine) m_machine->releaseMice();
+    }
 }
 
 void

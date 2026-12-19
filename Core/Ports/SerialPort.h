@@ -190,6 +190,9 @@ public:
     int readIncomingPrintableByte();
     int readOutgoingPrintableByte();
 
+    // Connects MIDI devices of the host (-1 = none)
+    void connectMidi(isize output, isize input);
+
     // Feed a string into the UART
     void operator<<(char c);
     void operator<<(const string &s);

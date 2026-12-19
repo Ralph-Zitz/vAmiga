@@ -1,7 +1,6 @@
 # Parity with the macOS app
 
-Reference: vAmiga 6.0b1, commit `6691bdd86`. `[x]` done, `[~]` partly done, `[ ]` open.
-The number in parentheses is the phase in which an item is planned.
+Reference: vAmiga 6.0b1, commit `6691bdd86`. `[x]` done, `[~]` partly tested.
 
 ## Main window
 - [x] GPU-drawn picture, interlace weaving, zoom and auto-centering
@@ -10,14 +9,14 @@ The number in parentheses is the phase in which an item is planned.
 - [~] 50 Hz in full screen (Hyprland only; the live switch has not been tried yet)
 - [x] Status bar: LEDs, drives, servers, track mode, mute, halt, warp, activity, speed
 - [x] Toolbar that can be customized
-- [x] Drag and drop: all file types, drop zones per drive; [ ] text (5)
+- [x] Drag and drop: all file types, drop zones per drive, text (is typed)
 - [x] Splash screen, zoom and fade animations, dimmed picture in pause mode
 - [x] Console overlay / RetroShell (without the beep after an error)
 - [x] Unsaved-changes prompt, pause in background
 
 ## Menus
 - [x] Machine: workspaces, snapshots, scripts, screenshots, factory settings
-- [x] Edit: grab mouse, pause, reset, power, step commands, warp; [ ] paste (5)
+- [x] Edit: grab mouse, pause, reset, power, step commands, warp, paste (types up to 256 characters)
 - [x] Df0-Df3: new, insert, recent, eject, export, export to, write protection
 - [x] Hd0-Hd3: new, attach, recent, detach, export, storage, persist, properties, bootable, write protection
 - [x] Keyboard: virtual keyboard (A500 and A1000, US, German, and Italian), Caps Lock warp, reset keyboard handler
@@ -28,8 +27,8 @@ The number in parentheses is the phase in which an item is planned.
 - [x] Mouse grab by click, entering, and key; release by key and shaking
 - [x] Joystick and mouse buttons emulated with keysets
 - [~] Gamepads (tested with a virtual device only)
-- [ ] Configurable Amiga key combination, auto-typing (5)
-- [ ] Second mouse (5)
+- [x] Configurable Amiga keys (Super, or Super + Alt, hold or press once), auto-typing
+- [~] Second mouse (tested with a virtual device only)
 
 ## Audio
 - [x] Stereo output at the native rate of the device
@@ -40,7 +39,7 @@ The number in parentheses is the phase in which an item is planned.
 - [x] General, Captures, Controls, Devices, Summary, ROMs, Hardware, Memory
 - [x] Peripherals, Performance, Compatibility, Audio, Server
 - [x] Video: color, geometry, effects
-- [ ] MIDI devices in Peripherals (5)
+- [x] MIDI devices in Peripherals
 
 ## Dialogs
 - [x] Floppy creator, hard disk creator and configurator, disk exporter with partitions
@@ -68,11 +67,22 @@ Differences: only the components shown in an inspector are recorded, to save
 computation time. The memory table shows the entire address space instead of one bank.
 The Copper lists include the instruction at which the Copper has stopped.
 
-## System (5)
-- [ ] MIDI (ALSA)
-- [ ] Desktop entry, file associations, icons, package
+## System
+- [~] MIDI through ALSA, input and output (tested with a virtual device only)
+- [x] Desktop entry, file associations, icons, AppStream data, Arch Linux package
+
+The first MIDI device is selected by default. Unlike on macOS, the selection is saved
+by name, and the devices are connected again after a reset. EXE and IMG files are not
+associated with vAmiga, because they usually belong to other programs on Linux.
+
+The core has been changed for MIDI only: `Core/Ports/AlsaMidi.*` provides the functions
+of CoreMIDI that the core uses, and `SerialPortAPI` has got two functions to list and
+connect devices. The options `MIDI_DEVICE_OUT` and `MIDI_DEVICE_IN` cannot be used, as the
+core's MIDI component is not registered in class `Amiga`. This has been left as it is,
+because it would change the format of snapshots.
 
 ## Differences that will remain
 - SF Symbols are replaced, because Apple's license forbids their use on Linux.
 - `.vamiga` workspaces show up as ordinary folders in file managers.
+- Characters that need more than the shift key (such as AltGr) are skipped when text is typed.
 - Menu shortcuts use Ctrl+Shift instead of Cmd, because Super acts as Amiga key.

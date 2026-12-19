@@ -33,6 +33,7 @@ find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui GuiPrivate Qml Quick QuickCont
 find_package(SDL3 REQUIRED CONFIG)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(WAYLAND REQUIRED IMPORTED_TARGET wayland-client)
+pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
 pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 
@@ -50,8 +51,10 @@ set(SOURCES
   src/Console.h          src/Console.cpp
   src/FrameSource.h      src/FrameSource.cpp
   src/GamePads.h         src/GamePads.cpp
+  src/HostLayout.h       src/HostLayout.cpp
   src/ImageFile.h        src/ImageFile.cpp
   src/ImageStore.h
+  src/Mice.h             src/Mice.cpp
   src/PointerLock.h      src/PointerLock.cpp
   src/Preferences.h      src/Preferences.cpp
   src/KeyMap.h           src/KeyMap.cpp
@@ -66,7 +69,7 @@ qt_add_executable(vamiga src/main.cpp src/App.h ${SOURCES})
 # are built separately, because the C++ flags of the core do not apply to C.
 add_library(protocols STATIC)
 target_include_directories(protocols PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(protocols PUBLIC PkgConfig::WAYLAND)
+target_link_libraries(protocols PUBLIC PkgConfig::WAYLAND PkgConfig::XKBCOMMON)
 foreach(protocol
     pointer-constraints/pointer-constraints-unstable-v1
     relative-pointer/relative-pointer-unstable-v1
@@ -170,4 +173,22 @@ if(Qt6Test_FOUND)
     "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;SDL_AUDIO_DRIVER=dummy")
 endif()
 
-install(TARGETS vamiga RUNTIME DESTINATION bin)
+# Installation: use "cmake --install <dir> --component vamiga"
+include(GNUInstallDirs)
+install(TARGETS vamiga RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT vamiga)
+install(FILES dist/vamiga.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications COMPONENT vamiga)
+install(FILES dist/vamiga-mime.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/mime/packages RENAME vamiga.xml COMPONENT vamiga)
+install(FILES dist/io.github.vamiga.vamiga.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo COMPONENT vamiga)
+
+# The icons are shared with the macOS app
+function(install_icons set context name)
+  set(dir ${CMAKE_CURRENT_SOURCE_DIR}/../Resources/Assets.xcassets/${set})
+  foreach(size 16 32 128 256 512)
+    set(target ${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size})
+    install(FILES ${dir}/icon_${size}x${size}.png DESTINATION ${target}/${context} RENAME ${name}.png COMPONENT vamiga)
+    install(FILES ${dir}/icon_${size}x${size}@2x.png DESTINATION ${target}@2/${context} RENAME ${name}.png COMPONENT vamiga)
+  endforeach()
+endfunction()
+install_icons(AppIcon.appiconset apps vamiga)
+install_icons(ADFIcon.iconset mimetypes application-x-amiga-adf)
+install_icons(HDFIcon.iconset mimetypes application-x-amiga-hdf)

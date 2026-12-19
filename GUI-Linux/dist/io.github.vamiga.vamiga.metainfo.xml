@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.vamiga.vamiga</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later AND MPL-2.0</project_license>
+  <name>vAmiga</name>
+  <summary>Emulates a classic Commodore Amiga</summary>
+  <description>
+    <p>
+      vAmiga emulates an Amiga 500, 1000, or 2000 accurately. It comes with the free AROS
+      ROMs, so it can be tried out without an original Kickstart ROM.
+    </p>
+    <ul>
+      <li>Floppy disks (ADF, DMS, EXE, IMG) and hard drives (HDF)</li>
+      <li>Snapshots and workspaces</li>
+      <li>CRT effects, upscalers, and flicker fixer on the graphics card</li>
+      <li>Inspectors for all chips, a debugger, and a logic analyzer</li>
+      <li>Gamepads, two mice, and MIDI devices</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">vamiga.desktop</launchable>
+  <developer id="de.dirkwhoffmann"><name>Dirk W. Hoffmann</name></developer>
+  <url type="homepage">https://dirkwhoffmann.github.io/vAmiga</url>
+  <provides><binary>vamiga</binary></provides>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="6.0~b1" type="development" date="2026-12-19"/></releases>
+</component>

@@ -206,7 +206,14 @@ public:
     // Deletes all saved settings
     Q_INVOKABLE void factoryReset();
 
-    // Game devices: -1 = none, 0 = mouse, 1 and 2 = keysets, 3 to 6 = gamepads
+    // MIDI devices. Index -1 means that nothing is connected
+    Q_INVOKABLE QStringList midiDevices(bool output) const;
+    Q_INVOKABLE int midiDevice(bool output) const;
+    Q_INVOKABLE void setMidiDevice(bool output, int index);
+
+    /* Game devices: -1 = none, 0 = mouse, 1 and 2 = keysets, 3 to 6 = gamepads,
+     * 7 and above = a certain mouse (see class Mice)
+     */
     int gameDevice1() const { return gameDevices[0]; }
     int gameDevice2() const { return gameDevices[1]; }
     void setGameDevice1(int device) { setGameDevice(0, device); }
@@ -226,14 +233,18 @@ public:
     void press(int keyCode);
     void release(int keyCode);
     void releaseAllKeys();
+    void releaseMice();
 
     // Virtual keyboard
     Q_INVOKABLE void tapKey(int keyCode);       // Releases all keys shortly after
     Q_INVOKABLE void toggleKey(int keyCode);
     Q_INVOKABLE QVariantList pressedKeys() const;
     Q_INVOKABLE bool hasBootRom() const;        // Indicates an Amiga 1000
-    bool moveMouse(qreal dx, qreal dy);
-    void mouseButton(Qt::MouseButton button, bool down);
+    bool moveMouse(qreal dx, qreal dy, int device = 0);
+    void mouseButton(Qt::MouseButton button, bool down, int device = 0);
+
+    // Types a text on the Amiga's keyboard. Returns the number of typed characters
+    Q_INVOKABLE int autoType(const QString &text);
 
 Q_SIGNALS:
 
@@ -318,6 +329,16 @@ private:
     std::array<QString, 2> serialText;      // Received and sent characters
 
     std::array<int, 2> gameDevices { 0, -1 };
+
+    // The selected MIDI devices (in, out). "-" means none
+    std::array<QString, 2> midiNames;
+    qint64 serialDevice = 0;
+    void connectMidi();
+
+    // Host keys that act as an Amiga key, and Amiga keys waiting for another key
+    QHash<int, int> actingKeys;
+    QSet<int> waitingKeys, heldModifiers;
+    bool handleAmigaKeys(int key, bool down);
     QSet<int> pulled;                       // Keyset actions in effect
     qint64 savedWarpMode = -1;              // Set while Caps Lock controls warping
 

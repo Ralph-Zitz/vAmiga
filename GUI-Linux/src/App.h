@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <QClipboard>
 #include <QDesktopServices>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -23,6 +24,8 @@
 #include "ImageFile.h"
 #include "ImageStore.h"
 #include "Machine.h"
+#include "HostLayout.h"
+#include "Mice.h"
 #include "Preferences.h"
 
 // Application-wide services for QML (context property "app")
@@ -40,6 +43,8 @@ public:
         engine.rootContext()->setContextProperty("app", this);
         engine.rootContext()->setContextProperty("prefs", &Preferences::instance());
         engine.rootContext()->setContextProperty("gamepads", &GamePads::instance());
+        engine.rootContext()->setContextProperty("mice", &Mice::instance());
+        HostLayout::instance();
         engine.addImageProvider("store", new ImageStore);
         connect(&engine, &QQmlEngine::quit, qApp, &QCoreApplication::quit, Qt::QueuedConnection);
     }
@@ -135,6 +140,7 @@ public:
         return name.isEmpty() ? text : name;
     }
 
+    Q_INVOKABLE QString clipboardText() const { return QGuiApplication::clipboard()->text(); }
     Q_INVOKABLE void show(const QUrl &url) { QDesktopServices::openUrl(url); }
     Q_INVOKABLE QString version() const { return QCoreApplication::applicationVersion(); }
     Q_INVOKABLE QString fileName(const QString &path) const { return QFileInfo(path).fileName(); }

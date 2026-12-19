@@ -165,6 +165,45 @@ Machine::presets(const QString &page) const
     return result;
 }
 
+//
+// MIDI
+//
+
+QStringList
+Machine::midiDevices(bool output) const
+{
+    QStringList result;
+    for (const auto &name : vamiga::SerialPortAPI::midiDevices(output)) result.append(QString::fromStdString(name));
+    return result;
+}
+
+int
+Machine::midiDevice(bool output) const
+{
+    const auto &name = midiNames[output];
+    const auto devices = midiDevices(output);
+    if (name.isEmpty()) return devices.isEmpty() ? -1 : 0;
+    return int(devices.indexOf(name));
+}
+
+void
+Machine::setMidiDevice(bool output, int index)
+{
+    midiNames[output] = midiDevices(output).value(index, "-");
+    connectMidi();
+}
+
+// The core addresses devices by number, which changes if devices come and go
+void
+Machine::connectMidi()
+{
+    if (SerialPortDevice(emu->get(Opt::SER_DEVICE)) != SerialPortDevice::MIDI) return;
+
+    attempt(tr("The MIDI device cannot be used"), [&] {
+        emu->serialPort.connectMidi(midiDevice(true), midiDevice(false));
+    });
+}
+
 void
 Machine::savePage(const QString &page)
 {
@@ -179,6 +218,8 @@ Machine::savePage(const QString &page)
     if (page == "peripherals" || page == "summary") {
         prefs.set("Peripherals.GameDevice1", gameDevices[0]);
         prefs.set("Peripherals.GameDevice2", gameDevices[1]);
+        prefs.set("Peripherals.MidiIn", midiNames[0]);
+        prefs.set("Peripherals.MidiOut", midiNames[1]);
     }
     prefs.save();
 }

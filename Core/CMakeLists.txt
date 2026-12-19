@@ -91,6 +91,15 @@ if(APPLE)
   list(APPEND VA_CORE_LIBRARIES ${COREMIDI_FRAMEWORK} ${COREFOUNDATION_FRAMEWORK})
 endif()
 
+# On Linux, MIDI is provided by ALSA (optional)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(ALSA QUIET)
+  if(ALSA_FOUND)
+    list(APPEND VA_CORE_LIBRARIES ALSA::ALSA)
+    target_compile_definitions(VACore PUBLIC VAMIGA_ALSA=1)
+  endif()
+endif()
+
 # Link everything in a single call
 target_link_libraries(VACore
   PUBLIC

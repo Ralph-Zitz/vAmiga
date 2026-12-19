@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=vAmiga
+GenericName=Amiga Emulator
+Comment=Emulates a classic Commodore Amiga
+Comment[da]=Emulerer en klassisk Commodore Amiga
+Comment[de]=Emuliert einen klassischen Commodore Amiga
+Exec=vamiga %f
+Icon=vamiga
+Terminal=false
+Categories=Game;Emulator;
+Keywords=Amiga;Commodore;Emulator;Retro;Kickstart;Workbench;ADF;HDF;
+MimeType=application/x-amiga-adf;application/x-amiga-adz;application/x-amiga-dms;application/x-amiga-hdf;application/x-amiga-hdz;application/x-vamiga-snapshot;application/x-vamiga-script;
+StartupNotify=true
+StartupWMClass=vamiga
