@@ -74,6 +74,12 @@ receive(const void *listener, Message msg, std::exception_ptr exception)
             copy.payload = { msg.drive.nr, msg.drive.value, msg.drive.volume, msg.drive.pan };
             break;
 
+        case Msg::BREAKPOINT_REACHED: case Msg::WATCHPOINT_REACHED: case Msg::CATCHPOINT_REACHED:
+        case Msg::SWTRAP_REACHED:
+
+            copy.value = msg.cpu.pc;
+            break;
+
         default:
 
             copy.value = msg.value;
@@ -330,10 +336,17 @@ Machine::powerOff()
     if (powered()) togglePower();
 }
 
-void Machine::stepInto() { if (powered()) emu->stepInto(); }
-void Machine::stepOver() { if (powered()) emu->stepOver(); }
-void Machine::finishLine() { if (powered()) emu->finishLine(); }
-void Machine::finishFrame() { if (powered()) emu->finishFrame(); }
+void
+Machine::step(void (VAmiga::*command)())
+{
+    // Holding down a key is faster than some steps. These are ignored
+    if (!powered() || running()) return;
+    try { (emu.get()->*command)(); } catch (const CoreError &) { }
+}
+void Machine::stepInto() { step(&VAmiga::stepInto); }
+void Machine::stepOver() { step(&VAmiga::stepOver); }
+void Machine::finishLine() { step(&VAmiga::finishLine); }
+void Machine::finishFrame() { step(&VAmiga::finishFrame); }
 
 void
 Machine::setActive(bool active)
@@ -449,40 +462,38 @@ Machine::choices(const QString &key) const
 // Inspecting the machine
 //
 
-QVariantMap
-Machine::cpuState(int instructions) const
+void
+Machine::inspect(const QObject *inspector, quint64 mask)
 {
-    QVariantMap result;
-    const auto hex = [](u32 value, int digits) {
-        return QString("%1").arg(value, digits, 16, QChar('0')).toUpper();
-    };
+    if (mask) inspections[inspector] = mask; else inspections.remove(inspector);
+    updateInspection();
+}
 
-    // Suspend once, not once per instruction
-    emu->suspend();
-    try {
+void
+Machine::updateInspection(bool force)
+{
+    quint64 mask = 0;
+    for (const auto value : std::as_const(inspections)) mask |= value;
+    if (mask == inspectionMask && !force) return;
 
-        const auto &info = emu->cpu.getInfo();
-        QStringList d, a, program;
-        for (int i = 0; i < 8; i++) { d << hex(info.d[i], 8); a << hex(info.a[i], 8); }
-
-        u32 addr = info.pc0;
-        for (int i = 0; i < instructions; i++) {
-            isize length = 0;
-            program << QString::fromStdString(emu->cpu.debugger.disassemble(addr, "%p  %24b %i", &length));
-            addr += u32(std::max(length, isize(2)));
-        }
-        result = {
-            { "pc", hex(info.pc0, 8) }, { "sr", hex(info.sr, 4) },
-            { "usp", hex(info.usp, 8) }, { "isp", hex(info.isp, 8) },
-            { "d", d }, { "a", a }, { "program", program }
-        };
-
-    } catch (const std::exception &e) {
-        qWarning("CPU inspection failed: %s", e.what());
+    // Like in the macOS app, all instructions are recorded while an inspector is open
+    constexpr auto cpu = 1ULL << long(Class::CPU);
+    if ((mask ^ inspectionMask) & cpu) {
+        if (mask & cpu) emu->trackOnAsync(0); else emu->trackOffAsync(0);
     }
-    emu->resume();
+    inspectionMask = mask;
+    emu->amiga.setAutoInspectionMaskAsync(mask);
+}
 
-    return result;
+void
+Machine::readSerialPort(int direction)
+{
+    auto &text = serialText[size_t(direction)];
+    const auto read = [&] {
+        return direction ? emu->serialPort.readOutgoingPrintableByte() : emu->serialPort.readIncomingPrintableByte();
+    };
+    for (int c = read(); c != -1; c = read()) text += QLatin1Char(char(c));
+    if (text.size() > 8192) text = "...\n" + text.last(8000);
 }
 
 //
@@ -751,6 +762,7 @@ Machine::process(const CoreMessage &msg)
                 break;
             }
             updateTextureRect();
+            updateInspection(inspectionMask != 0);
             Q_EMIT flash(true);
             updateDrives();
             Q_EMIT optionsChanged();
@@ -773,6 +785,7 @@ Machine::process(const CoreMessage &msg)
 
         case Msg::WORKSPACE_LOADED:
             updateTextureRect();
+            updateInspection(inspectionMask != 0);
             Q_EMIT romChanged();
             updateDrives();
             Q_EMIT optionsChanged();
@@ -792,6 +805,9 @@ Machine::process(const CoreMessage &msg)
             if (msg.value == 0) Q_EMIT consoleRequested(false);
             break;
 
+        case Msg::SER_IN:  readSerialPort(0); break;
+        case Msg::SER_OUT: readSerialPort(1); break;
+
         case Msg::SHAKING:
             Q_EMIT shaken();
             break;
@@ -803,6 +819,7 @@ Machine::process(const CoreMessage &msg)
         default:
             break;
     }
+    Q_EMIT debugEvent(int(msg.type), msg.value);
 }
 
 //

@@ -27,18 +27,45 @@ ApplicationWindow {
     //
 
     function showSettings(page) { settings.open(page) }
-    function showInspector() { inspector.show() }
+
+    // Like in the macOS app, there can be several inspectors and dashboards
+    property var inspectors: []
+    property var dashboards: []
+    function raiseWindow(w) { w.show(); w.raise(); w.requestActivate() }
+    function addInspector(panel) {
+        if (inspectors.length >= 8) return;
+        const w = inspectorComponent.createObject(null, { machine: machine, nr: inspectors.length });
+        if (panel) w.panel = panel;
+        inspectors = inspectors.concat(w);
+        w.another.connect(() => addInspector());
+        w.closing.connect(() => { inspectors = inspectors.filter(i => i !== w); w.destroy() });
+        raiseWindow(w);
+    }
+    function addDashboard(kind) {
+        if (dashboards.length >= 24) return;
+        const w = dashboardComponent.createObject(null, { machine: machine, gpuFps: () => statusBar.gpuFps, kind: kind ?? 0 });
+        dashboards = dashboards.concat(w);
+        w.another.connect(() => addDashboard((w.kind + 1) % w.names.length));
+        w.closing.connect(() => { dashboards = dashboards.filter(i => i !== w); w.destroy() });
+        raiseWindow(w);
+    }
+    function showInspector() { if (inspectors.length) raiseWindow(inspectors[0]); else addInspector() }
+    function showDashboard() { if (dashboards.length) raiseWindow(dashboards[0]); else addDashboard() }
+
     function openPanels(page) {
         const dialogs = {
             newdisk: () => newDisk(0), newdrive: () => hardDiskCreator.show(0), drive: () => configureHardDrive(0),
             exportdisk: () => exportDisk(0, false), exportdrive: () => exportDisk(0, true), snapshots: browseSnapshots,
             screenshots: () => screenshotViewer.show(), toolbar: customizeToolBar, about: () => about.open(),
             console: () => retroShell.open(), keyboard: () => showKeyboard(false),
+            dashboard: showDashboard, inspector: showInspector,
             question: () => ask("Drive df0 contains an unsaved disk.", "Proceed", () => {})
         };
         if (dialogs[page]) { dialogs[page](); return; }
+        if (page.startsWith("inspector-")) { addInspector(page.substring(10)); return; }
+        if (page.startsWith("dashboard-")) { addDashboard(Number(page.substring(10))); return; }
         settings.open(page);
-        inspector.show();
+        showInspector();
     }
     function focusScreen() { if (retroShell.shown) retroShell.grabFocus(); else display.forceActiveFocus() }
     function toggleConsole() { display.releaseMouse(); retroShell.toggle() }
@@ -121,11 +148,12 @@ ApplicationWindow {
         display.releaseMouse();
         app.leavePalMode();
         settings.close();
-        inspector.close();
+        for (const w of inspectors.concat(dashboards)) w.close();
         virtualKeyboard.close();
         app.closeWindow(window);
     }
-    onActiveChanged: machine.setActive(active || settings.active || inspector.active || virtualKeyboard.active)
+    onActiveChanged: machine.setActive(active || settings.active || virtualKeyboard.active
+                                              || inspectors.some(w => w.active) || dashboards.some(w => w.active))
     onVisibilityChanged: if (!fullscreen) app.leavePalMode()
 
     Component.onCompleted: display.forceActiveFocus()
@@ -150,7 +178,8 @@ ApplicationWindow {
     }
 
     SettingsWindow { id: settings; machine: machine; mainWindow: window }
-    InspectorWindow { id: inspector; machine: machine }
+    Component { id: inspectorComponent; InspectorWindow {} }
+    Component { id: dashboardComponent; DashboardWindow {} }
     VirtualKeyboard { id: virtualKeyboard; machine: machine }
 
     menuBar: MenuBar {
@@ -164,8 +193,8 @@ ApplicationWindow {
             MenuSeparator {}
             Action { text: "Settings…"; shortcut: "Ctrl+Shift+,"; onTriggered: settings.open() }
             MenuSeparator {}
-            Action { text: "Inspector…"; shortcut: "Ctrl+Shift+I"; onTriggered: inspector.show() }
-            Action { text: "Dashboard…"; enabled: false }
+            Action { text: "Inspector…"; shortcut: "Ctrl+Shift+I"; onTriggered: window.showInspector() }
+            Action { text: "Dashboard…"; shortcut: "Ctrl+Shift+D"; onTriggered: window.showDashboard() }
             Action { text: "Console…"; shortcut: "Ctrl+Shift+K"; onTriggered: window.toggleConsole() }
             MenuSeparator {}
             Action { text: "Graphics: " + (display.gpu || "unknown"); enabled: false }
@@ -407,6 +436,7 @@ ApplicationWindow {
     }
 
     footer: StatusBar {
+        id: statusBar
         visible: window.showStatusBar && !window.fullscreen
         height: visible ? implicitHeight : 0
         machine: machine

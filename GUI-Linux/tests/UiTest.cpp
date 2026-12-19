@@ -61,6 +61,13 @@ class UiTest : public QObject {
     }
     QVariantMap df(int nr) const { return machine->drives()[nr].toMap(); }
     QVariantMap hd(int nr) const { return machine->hardDrives()[nr].toMap(); }
+    static QQuickWindow *titled(const QString &title)
+    {
+        for (auto *w : QGuiApplication::topLevelWindows()) {
+            if (w->isVisible() && w->title().startsWith(title)) return qobject_cast<QQuickWindow *>(w);
+        }
+        return nullptr;
+    }
     static int windows()
     {
         int count = 0;
@@ -547,6 +554,60 @@ private Q_SLOTS:
         QTRY_VERIFY(rect().x() == 0 && rect().y() == 0);
         machine->setOption("XRAY.MODE", 0);
         QTRY_COMPARE(rect(), normal);
+    }
+
+    void inspector()
+    {
+        QTest::failOnWarning(QRegularExpression("qml"));
+        QVERIFY(click("Inspector"));
+        QQuickWindow *inspector = nullptr;
+        QTRY_VERIFY((inspector = titled("Inspector")) != nullptr);
+        for (const char *panel : { "Memory", "Bus", "CIA", "Agnus", "Copper", "Blitter", "Denise", "Paula", "Ports", "Events", "CPU" }) {
+            QVERIFY2(click(inspector, panel), panel);
+            QTRY_COMPARE(inspector->title(), QString("Inspector – ") + panel);
+        }
+        QVERIFY(click(inspector, "Trace") && click(inspector, "Debug") && click(inspector, "Program"));
+
+        // Controlling the machine
+        QVERIFY(click(inspector, "Pause"));
+        QTRY_VERIFY(!machine->running());
+        const auto pc = [&] { return machine->core()->cpu.getInfo().pc0; };
+        const auto before = pc();
+        QVERIFY(click(inspector, "Step into"));
+        QTRY_VERIFY(pc() != before);
+        const auto frame = [&] { return machine->core()->agnus.getInfo().frame; };
+        const auto number = frame();
+        QVERIFY(click(inspector, "Finish the frame"));
+        QTRY_VERIFY(frame() > number && !machine->running());
+
+        // Further windows
+        QVERIFY(click(inspector, "Open another inspector"));
+        QQuickWindow *second = nullptr;
+        QTRY_VERIFY((second = titled("Inspector 2")) != nullptr);
+        second->close();
+        QTRY_VERIFY(!titled("Inspector 2"));
+        QVERIFY(click(inspector, "Run"));
+        QTRY_VERIFY(machine->running());
+        inspector->close();
+        QTRY_VERIFY(!titled("Inspector"));
+        QTRY_VERIFY(!machine->core()->isTracking());
+    }
+
+    void dashboard()
+    {
+        QTest::failOnWarning(QRegularExpression("qml"));
+        QVERIFY(click("Dashboard"));
+        QQuickWindow *dashboard = nullptr;
+        QTRY_VERIFY((dashboard = titled("Dashboard")) != nullptr);
+        QTest::qWait(500);
+        QVERIFY(click(dashboard, "Open another dashboard"));
+        QTRY_VERIFY(titled("Dashboard – Chip RAM"));
+        dashboard->close();
+
+        // The windows of a machine disappear together with it
+        QTest::qWait(100);
+        window->close();
+        QTRY_VERIFY(!titled("Dashboard"));
     }
 
     void severalWindows()

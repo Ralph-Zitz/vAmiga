@@ -18,7 +18,7 @@ ToolBar {
         id: inspectors
         Row {
             IconButton { symbol: "inspect"; tip: "Inspector"; onClicked: toolbar.window.showInspector() }
-            IconButton { symbol: "gauge"; tip: "Dashboard (not available yet)"; enabled: false }
+            IconButton { symbol: "gauge"; tip: "Dashboard"; onClicked: toolbar.window.showDashboard() }
             IconButton { symbol: "console"; tip: "Console"; onClicked: toolbar.window.toggleConsole() }
         }
     }

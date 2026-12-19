@@ -45,6 +45,9 @@ set(SOURCES
   src/Preferences.h      src/Preferences.cpp
   src/KeyMap.h           src/KeyMap.cpp
   src/MemoryModel.h      src/MemoryModel.cpp
+  src/Inspector.h        src/Inspector.cpp      src/RowModel.h
+  src/LogicView.h        src/LogicView.cpp      src/Mesh.h
+  src/Chart.h            src/Chart.cpp
 )
 qt_add_executable(vamiga src/main.cpp src/App.h ${SOURCES})
 

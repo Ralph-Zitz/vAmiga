@@ -42,10 +42,18 @@ Ctrl+Alt, which are used by the menus.
 | Ctrl+Shift+3      | Take a screenshot                             |
 | Ctrl+Shift+K      | Open or close the console (ESC closes it, too) |
 | Ctrl+Alt+K        | Virtual keyboard                              |
+| Ctrl+Shift+D      | Dashboard                                     |
 | Ctrl+Shift+,      | Settings                                      |
+| F10, F11          | Step over, step into (in the inspector)       |
 
 While the mouse is grabbed, the desktop is asked to pass on its own shortcuts,
 so Super reaches the Amiga.
+
+## Breakpoints
+
+In the tables of the CPU and the Copper, a click in front of a line sets, disables,
+and enables a breakpoint. A double click on the line sets or removes it. The address
+of a breakpoint can be changed by a double click in the list of breakpoints.
 
 ## Measuring performance
 
@@ -53,6 +61,7 @@ so Super reaches the Amiga.
 
 prints the graphics device, frame times, and audio underflows. It also saves all
 windows, and the picture produced by the core (`shot.png.core.png`) to compare with.
+`--panels inspector-CPU` or `--panels dashboard` opens a window in addition.
 `--set MON.BLOOM=1` changes an option for this session.
 `--opengl` switches from Vulkan to OpenGL, which is also used if Vulkan is not
 available. The status bar shows a warning if no graphics card is used at all.

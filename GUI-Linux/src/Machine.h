@@ -4,6 +4,7 @@
 #pragma once
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QObject>
 #include <QRectF>
 #include <QSet>
@@ -90,6 +91,7 @@ public:
     QVariantList drives() const { return driveStatus; }
     double fps() const { return emulatedFps; }
     double cpuLoad() const;
+    double frequency() const { return megahertz; }      // In MHz, without overclocking
     int resyncs() const;
     QVariantList hardDrives() const { return hardDriveStatus; }
     bool tracking() const;
@@ -210,7 +212,12 @@ public:
     void setGameDevice2(int device) { setGameDevice(1, device); }
 
     // Inspecting the machine
-    Q_INVOKABLE QVariantMap cpuState(int instructions) const;
+    //
+    // The core keeps a copy of the state of some components (a bit mask), so that
+    // they can be shown without stopping the machine. A mask of zero ends this.
+    void inspect(const QObject *inspector, quint64 mask);
+    QString serialInput() const { return serialText[0]; }
+    QString serialOutput() const { return serialText[1]; }
 
     // Input events
     void hostKey(int key, bool down);       // Takes a Linux key code
@@ -243,6 +250,7 @@ Q_SIGNALS:
     void flash(bool restored);              // A snapshot has been taken or restored
     void keyboardChanged();
     void consoleChanged();
+    void debugEvent(int type, qint64 value);    // A message of interest for the inspectors
     void consoleRequested(bool open);       // RetroShell wants to be shown or hidden
     void shaken();
     void quitRequested();
@@ -253,6 +261,8 @@ Q_SIGNALS:
 
 private:
 
+    void step(void (vamiga::VAmiga::*command)());
+
     void startUp();
     void configureFrames();
     void updateDrivesSoon();
@@ -261,6 +271,8 @@ private:
     void process(const CoreMessage &msg);
     void updateTextureRect(bool animated = false);
     void updateMetrics();
+    void updateInspection(bool force = false);
+    void readSerialPort(int direction);
     void saveRoms();
     void exchangeRom(const std::function<void()> &fn);
     void restarting(const QString &title, const std::function<void()> &fn);
@@ -297,6 +309,10 @@ private:
     QString workspace, pendingWorkspace;
     std::array<QString, 4> pendingDisks;    // Files that are about to be inserted
     std::array<QString, 4> pendingNames, diskNames;
+
+    QHash<const QObject *, quint64> inspections;
+    quint64 inspectionMask = 0;
+    std::array<QString, 2> serialText;      // Received and sent characters
 
     std::array<int, 2> gameDevices { 0, -1 };
     QSet<int> pulled;                       // Keyset actions in effect

@@ -13,11 +13,14 @@
 #include "VAmiga.h"
 #include "AmigaScreen.h"
 #include "AudioOutput.h"
+#include "Chart.h"
 #include "DiskExporter.h"
 #include "DisplayMode.h"
 #include "FrameSource.h"
 #include "GamePads.h"
 #include "ImageFile.h"
+#include "Inspector.h"
+#include "LogicView.h"
 #include "KeyMap.h"
 #include "Machine.h"
 #include "MemoryModel.h"
@@ -262,7 +265,6 @@ private Q_SLOTS:
     {
         Machine machine;
         machine.installAros();
-        QCOMPARE(machine.cpuState(14)["program"].toStringList().size(), 14);
 
         MemoryModel model;
         model.setProperty("machine", QVariant::fromValue(&machine));
@@ -270,6 +272,201 @@ private Q_SLOTS:
         const auto row = model.index(0xF80000 / 16, 0);
         QCOMPARE(row.data().toString(), "F80000");
         QCOMPARE(row.siblingAtColumn(1).data().toString().size(), 39);
+    }
+
+    // Writes into the memory or the custom registers of a machine
+    static void poke(Machine &machine, quint32 addr, quint32 value, int bytes = 2)
+    {
+        machine.core()->retroShell.press(
+            QString("w.%1 $%2 $%3\n").arg(bytes == 4 ? "l" : "w").arg(value, 0, 16).arg(addr, 0, 16).toStdString());
+    }
+
+    void inspectorPanels()
+    {
+        Machine machine;
+        machine.installAros();
+        Inspector inspector;
+        inspector.setMachine(&machine);
+        inspector.setActive(true);
+        const auto info = [&](const char *key) { return inspector.property("info").toMap()[key]; };
+
+        // All panels supply data, no matter whether the machine is running
+        const QList<QPair<QString, QString>> panels = {
+            { "CPU", "PC" }, { "Memory", "areas" }, { "Bus", "colors" }, { "CIA", "TA" }, { "Agnus", "BPLPT" },
+            { "Copper", "COP1LC" }, { "Blitter", "minterms" }, { "Denise", "colors" }, { "Paula", "audio" },
+            { "Ports", "port1" }, { "Events", "cpu" }
+        };
+        for (const bool running : { true, false }) {
+            if (!running) machine.toggleRun();
+            QTRY_COMPARE(machine.running(), running);
+            for (const auto &[panel, key] : panels) {
+                inspector.setPanel(panel);
+                QVERIFY(!info(qPrintable(key)).isValid() || running || panel == "CPU");
+                QTRY_VERIFY2(info(qPrintable(key)).isValid(), qPrintable(panel));
+            }
+        }
+
+        // The number format
+        QCOMPARE(inspector.number(0x1F, 16), "1F");
+        inspector.setFormat(1);
+        QCOMPARE(inspector.number(0x1F, 16), "001F");
+        inspector.setFormat(2);
+        QCOMPARE(inspector.number(0x1F, 16), "31");
+        inspector.setFormat(3);
+        QCOMPARE(inspector.number(0x1F, 16), "00031");
+
+        // Right after a reset, the Rom is visible at address 0
+        inspector.setPanel("Memory");
+        machine.toggleRun();
+        QTRY_COMPARE_WITH_TIMEOUT(inspector.findBank({ "CHIP" }), 0, 20000);
+        QVERIFY(inspector.findBank({ "ROM" }) >= 0xE0);
+        QCOMPARE(inspector.findBank({ "Nonsense" }), -1);
+        QCOMPARE(inspector.getBanks()->count(), 0x100);
+    }
+
+    void debugging()
+    {
+        Machine machine;
+        machine.installAros();
+        machine.toggleRun();
+        QTRY_VERIFY(!machine.running());
+
+        Inspector inspector;
+        inspector.setMachine(&machine);
+        inspector.setActive(true);
+        auto &core = *machine.core();
+        const auto pc = [&] { return core.cpu.getInfo().pc0; };
+        const auto row = [](RowModel *model, int nr) { return model->data(model->index(nr), Qt::UserRole).toStringList(); };
+        const auto mark = [](RowModel *model, int nr) { return model->data(model->index(nr), Qt::UserRole + 1).toInt(); };
+        const auto addr = [](RowModel *model, int nr) { return model->data(model->index(nr), Qt::UserRole + 3).toLongLong(); };
+        auto *program = inspector.getProgram();
+
+        QTRY_VERIFY(program->count() > 10);
+        QCOMPARE(addr(program, program->current()), qint64(pc()));
+
+        // Stepping moves the marked line
+        const auto before = pc();
+        machine.stepInto();
+        QTRY_VERIFY(pc() != before);
+        QTRY_COMPARE(addr(program, program->current()), qint64(pc()));
+
+        // A click on the margin sets, disables, and enables. A double click removes
+        auto *breakpoints = inspector.getBreakpoints();
+        const auto target = addr(program, program->current());
+        inspector.cycleGuard(0, target);
+        QTRY_COMPARE(breakpoints->count(), 1);
+        QTRY_COMPARE(mark(program, program->current()), int(RowModel::Enabled));
+        inspector.cycleGuard(0, target);
+        QTRY_COMPARE(mark(breakpoints, 0), int(RowModel::Disabled));
+        inspector.toggleGuard(0, 0);
+        QTRY_COMPARE(mark(breakpoints, 0), int(RowModel::Enabled));
+        inspector.switchGuard(0, target);
+        QTRY_COMPARE(breakpoints->count(), 0);
+
+        // Adding, moving, and removing by address
+        QVERIFY(inspector.moveGuard(1, -1, "$1000"));
+        auto *watchpoints = inspector.getWatchpoints();
+        QTRY_COMPARE(watchpoints->count(), 1);
+        QVERIFY(inspector.moveGuard(1, 0, "2000"));
+        QTRY_COMPARE(addr(watchpoints, 0), 0x2000);
+        QVERIFY(!inspector.moveGuard(1, -1, "nonsense"));
+        inspector.removeGuard(1, 0);
+        QTRY_COMPARE(watchpoints->count(), 0);
+
+        // A breakpoint stops the machine
+        QSignalSpy stopped(&inspector, &Inspector::stopped);
+        for (int i = 0; i < 20; i++) machine.stepInto();
+        QTest::qWait(200);
+        const auto next = pc();
+        QVERIFY(inspector.moveGuard(0, -1, QString::number(next, 16)));
+        QTRY_COMPARE(breakpoints->count(), 1);
+        machine.toggleRun();
+        QTRY_VERIFY_WITH_TIMEOUT(!stopped.empty() && !machine.running(), 10000);
+        QCOMPARE(qint64(pc()), qint64(next));
+        QTRY_COMPARE(mark(program, program->current()), int(RowModel::Enabled));
+        QCOMPARE(addr(program, program->current()), qint64(next));
+
+        // The executed instructions are recorded as long as the panel is open
+        inspector.setCpuTab(1);
+        QTRY_VERIFY(inspector.getTrace()->count() > 0);
+        QCOMPARE(row(inspector.getTrace(), 0).size(), 3);
+        inspector.clearTrace();
+        QTRY_COMPARE(inspector.getTrace()->count(), 0);
+        QTRY_VERIFY(core.isTracking());
+        inspector.setActive(false);
+        QTRY_VERIFY(!core.isTracking());
+    }
+
+    void copperDebugging()
+    {
+        Machine machine;
+        machine.installAros();
+        Inspector inspector;
+        inspector.setMachine(&machine);
+        inspector.setPanel("Memory");
+        inspector.setActive(true);
+        const auto info = [&](const char *key) { return inspector.property("info").toMap()[key].toString(); };
+
+        // Wait until the Rom is no longer visible at address 0
+        QTRY_COMPARE_WITH_TIMEOUT(inspector.findBank({ "CHIP" }), 0, 20000);
+        machine.toggleRun();
+        QTRY_VERIFY(!machine.running());
+        inspector.setPanel("Copper");
+
+        // Nothing but the Copper is busy
+        machine.core()->retroShell.press("debugger\n");
+        QTest::qWait(200);
+        poke(machine, 0xDFF09A, 0x7FFF);
+        poke(machine, 0xDFF096, 0x7FFF);
+        const quint32 list[] = { 0x01800F00, 0x8001FFFE, 0x0180000F, 0xFFFFFFFE };
+        for (quint32 i = 0; i < 4; i++) poke(machine, 0x1000 + 4 * i, list[i], 4);
+        poke(machine, 0xDFF080, 0x1000, 4);
+        poke(machine, 0xDFF096, 0x8280);
+        QVERIFY(inspector.moveGuard(2, -1, "1008"));
+        QTRY_COMPARE(inspector.getCopperBreakpoints()->count(), 1);
+        machine.toggleRun();
+        QTRY_VERIFY(!machine.running());
+
+        QTRY_COMPARE(info("COPPC"), "1008");
+        QCOMPARE(info("COP1LC"), "1000");
+        auto *lines = inspector.getCopperList1();
+        QTRY_VERIFY(lines->count() >= 3);
+        QCOMPARE(lines->data(lines->index(2), Qt::UserRole + 3).toInt(), 0x1008);
+        QCOMPARE(lines->current(), 2);
+
+        // Other views of the same thing
+        Dashboard dashboard;
+        dashboard.setProperty("machine", QVariant::fromValue(&machine));
+        inspector.removeGuard(2, 0);
+        machine.toggleRun();
+        QTRY_VERIFY(dashboard.values(5, 0).value(0) > 0);
+        QCOMPARE(dashboard.values(6, 0).value(0), 0.0);
+        for (int kind = 1; kind <= 17; kind++) QVERIFY(!dashboard.values(kind, 60).isEmpty());
+        QTRY_VERIFY(dashboard.values(13, 0)[0] > 5 && dashboard.values(13, 0)[0] < 9);
+        QCOMPARE(dashboard.values(16, 60)[0], 60.0);
+    }
+
+    void logicAnalyzer()
+    {
+        Machine machine;
+        machine.installAros();
+        machine.setOption("LA.CONNECT", 1);
+        machine.setOption("LA.PROBE0", 1);
+        machine.setOption("LA.ADDR0", 0xDFF006);
+        LogicView view;
+        view.setProperty("machine", QVariant::fromValue(&machine));
+        QTest::qWait(200);
+        machine.toggleRun();
+        QTRY_VERIFY(!machine.running());
+        view.refresh();
+        int addresses = 0, positions = 0;
+        for (int i = 0; i < LogicView::segments; i++) {
+            addresses += !view.label(0, i).isEmpty();
+            positions += !view.label(2, i).isEmpty();
+        }
+        QVERIFY(addresses > 0);
+        QVERIFY(positions > 50);
+        QVERIFY(view.label(5, 0).isEmpty());
     }
 
     void twoMachines()

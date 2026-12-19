@@ -3,98 +3,115 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import vAmiga
 
-// Preview of the inspector: live CPU state and memory (see PARITY.md)
+// Shows the state of all components of the Amiga
 ApplicationWindow {
     id: window
 
     required property Machine machine
-    property var cpu: ({})
+    property int nr: 0
+    property alias panel: inspector.panel
+    property bool disposable: true                  // Destroy the window when it is closed
+    readonly property alias provider: inspector
+    signal another
 
-    title: "Inspector"
-    width: 760
-    height: 680
+    readonly property var panels: ["CPU", "Memory", "Bus", "CIA", "Agnus", "Copper", "Blitter", "Denise", "Paula", "Ports", "Events"]
 
-    function refresh() {
-        cpu = machine.cpuState(14);
-        memory.refresh(Math.max(0, table.topRow), table.bottomRow);
+    title: (nr ? "Inspector " + (nr + 1) : "Inspector") + " – " + panel
+    width: 860
+    height: 600
+    minimumWidth: 480
+    minimumHeight: 300
+    font.pixelSize: 12
+
+    Inspector {
+        id: inspector
+        machine: window.machine
+        active: window.visible
     }
 
-    // The macOS app refreshes the inspector every five frames
-    Timer {
-        interval: 83
-        repeat: true
-        triggeredOnStart: true
-        running: window.visible
-        onTriggered: window.refresh()
+    header: ToolBar {
+        RowLayout {
+            anchors.fill: parent
+            spacing: 2
+
+            component Step: IconButton { enabled: window.machine.powered && !window.machine.running }
+            IconButton {
+                symbol: window.machine.running ? "pause" : "play"
+                tip: window.machine.running ? "Pause" : "Run"
+                enabled: window.machine.powered
+                onClicked: window.machine.toggleRun()
+            }
+            Step { symbol: "stepover"; tip: "Step over"; onClicked: window.machine.stepOver() }
+            Step { symbol: "stepinto"; tip: "Step into"; onClicked: window.machine.stepInto() }
+            Step { symbol: "endline"; tip: "Finish the line"; onClicked: window.machine.finishLine() }
+            Step { symbol: "endframe"; tip: "Finish the frame"; onClicked: window.machine.finishFrame() }
+            ToolSeparator {}
+            Label {
+                text: inspector.timeStamp
+                font { family: "monospace"; pixelSize: 12 }
+                ToolTip.visible: hover.hovered
+                ToolTip.delay: 600
+                ToolTip.text: "Frame, line, and cycle"
+                HoverHandler { id: hover }
+            }
+            Item { Layout.fillWidth: true }
+            ComboBox {
+                model: ["Hexadecimal", "Hexadecimal, zero padded", "Decimal", "Decimal, zero padded"]
+                implicitWidth: 200
+                currentIndex: inspector.format
+                onActivated: (index) => inspector.format = index
+            }
+            IconButton { symbol: "plus"; tip: "Open another inspector"; onClicked: window.another() }
+        }
     }
 
-    ColumnLayout {
+    RowLayout {
         anchors.fill: parent
-        anchors.margins: 12
-        spacing: 8
+        spacing: 0
 
-        RowLayout {
-            spacing: 24
-            Repeater {
-                model: [{ name: "D", values: window.cpu.d }, { name: "A", values: window.cpu.a }]
-                delegate: Column {
-                    id: registers
-                    required property var modelData
-                    Repeater {
-                        model: 8
-                        delegate: Label {
-                            required property int index
-                            text: registers.modelData.name + index + "  " + (registers.modelData.values ? registers.modelData.values[index] : "")
-                            font.family: "monospace"
-                        }
-                    }
-                }
-            }
-            Column {
-                Layout.alignment: Qt.AlignTop
-                Repeater {
-                    model: ["pc", "sr", "usp", "isp"]
-                    delegate: Label {
-                        required property string modelData
-                        text: modelData.toUpperCase().padEnd(4) + (window.cpu[modelData] ?? "")
-                        font.family: "monospace"
-                    }
-                }
-            }
-        }
-        Label {
-            Layout.fillWidth: true
-            text: (window.cpu.program ?? []).join("\n")
-            textFormat: Text.PlainText
-            font.family: "monospace"
-        }
-        RowLayout {
-            Label { text: "Memory at $" }
-            TextField {
-                id: address
-                text: "000000"
-                font.family: "monospace"
-                validator: RegularExpressionValidator { regularExpression: /[0-9a-fA-F]{1,6}/ }
-                onAccepted: table.positionViewAtRow(Math.floor(parseInt(text, 16) / 16), TableView.AlignTop)
-            }
-        }
-        TableView {
-            id: table
-            Layout.fillWidth: true
+        ListView {
+            Layout.preferredWidth: 92
             Layout.fillHeight: true
+            topMargin: 6
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            model: MemoryModel { id: memory; machine: window.machine }
-            columnWidthProvider: (column) => [80, 400, 180][column]
-            rowHeightProvider: () => 20
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOn }
-            delegate: Label {
-                required property string display
-                text: display
-                textFormat: Text.PlainText
-                font.family: "monospace"
-                verticalAlignment: Text.AlignVCenter
+            model: window.panels
+            delegate: ItemDelegate {
+                required property string modelData
+                width: ListView.view.width
+                implicitHeight: 28
+                text: modelData
+                highlighted: window.panel === modelData
+                onClicked: window.panel = modelData
+            }
+        }
+        ToolSeparator { Layout.fillHeight: true }
+        // Scrolls if the window is too small for the panel
+        Flickable {
+            id: area
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.margins: 8
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            contentWidth: Math.max(width, content.item?.implicitWidth ?? 0)
+            contentHeight: Math.max(height, content.item?.implicitHeight ?? 0)
+            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.horizontal: ScrollBar {}
+
+            Loader {
+                id: content
+                width: area.contentWidth
+                height: area.contentHeight
+                property string file: "Inspector" + window.panel + ".qml"
+                function load() { setSource(file, { inspector: inspector, machine: window.machine }) }
+                onFileChanged: load()
+                Component.onCompleted: load()
             }
         }
     }
+
+    Shortcut { sequence: "Ctrl+Shift+P"; onActivated: window.machine.toggleRun() }
+    Shortcut { sequences: ["F10", "Ctrl+Shift+F10"]; onActivated: if (!window.machine.running) window.machine.stepOver() }
+    Shortcut { sequences: ["F11", "Ctrl+Shift+F11"]; onActivated: if (!window.machine.running) window.machine.stepInto() }
 }

@@ -11,6 +11,7 @@ ToolBar {
     signal serverClicked
     signal trackClicked
 
+    property real gpuFps: 0
     property var activity: ({ text: "", level: 0 })
     readonly property bool trouble: machine.servers.indexOf(6) >= 0
     readonly property bool connected: machine.servers.indexOf(4) >= 0
@@ -22,7 +23,10 @@ ToolBar {
 
     Connections {
         target: bar.machine
-        function onMetricsChanged() { bar.activity = bar.machine.activity(type.currentValue, bar.display.measureFps()) }
+        function onMetricsChanged() {
+            bar.gpuFps = bar.display.measureFps();
+            bar.activity = bar.machine.activity(type.currentValue, bar.gpuFps);
+        }
     }
 
     RowLayout {
