@@ -11,7 +11,7 @@ Requires CMake, a C++20 compiler, Qt 6.8 or later (with Qt Quick and Qt Shader
 Tools), SDL3, wayland-client, wayland-protocols, and libxkbcommon. MIDI needs alsa-lib.
 
     cmake -S GUI-Linux -B GUI-Linux/build
-    cmake --build GUI-Linux/build --target vamiga -j
+    cmake --build GUI-Linux/build --target vamiga -j$(nproc)
     GUI-Linux/build/vamiga
 
 The SVG plugin of Qt (package `qt6-svg`) is needed to show the icons.
