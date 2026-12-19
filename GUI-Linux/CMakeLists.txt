@@ -15,6 +15,17 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT DEFINED CMAKE_INTERPROCEDURAL_OPT
   set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ${LTO_SUPPORTED})
 endif()
 
+# Lets the compiler learn from real runs, which speeds up the emulator further (see optimize.sh)
+set(VAMIGA_PROFILE "" CACHE STRING "Profile-guided optimization: empty, 'generate', or 'use' (GCC only)")
+set(VAMIGA_PROFILE_DIR "${CMAKE_BINARY_DIR}/profile" CACHE PATH "Where the recorded profiles are stored")
+if(VAMIGA_PROFILE STREQUAL "generate")
+  add_compile_options(-fprofile-generate -fprofile-update=prefer-atomic -fprofile-dir=${VAMIGA_PROFILE_DIR} -Wno-error)
+  add_link_options(-fprofile-generate)
+elseif(VAMIGA_PROFILE STREQUAL "use")
+  add_compile_options(-fprofile-use=${VAMIGA_PROFILE_DIR} -fprofile-partial-training
+                      -Wno-missing-profile -Wno-coverage-mismatch -Wno-error)
+endif()
+
 # The emulator core is used as is (the headless test app is not built)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../Core core EXCLUDE_FROM_ALL)
 

@@ -17,6 +17,11 @@ Tools), SDL3, wayland-client, and wayland-protocols.
 
 The SVG plugin of Qt (package `qt6-svg`) is needed to show the icons.
 
+With GCC, `GUI-Linux/optimize.sh [disk image ...]` creates a faster version. It runs the
+emulator several times to find out which parts of the code matter most, which takes about
+20 minutes. The emulator then needs about 15 percent less computation time. Disk images
+of games or demos make the recorded runs more realistic.
+
 Run the tests with `cmake --build GUI-Linux/build --target guitest uitest` followed by
 `ctest --test-dir GUI-Linux/build -R 'GuiTest|UiTest'`. No window is opened.
 

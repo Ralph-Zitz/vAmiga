@@ -4,7 +4,10 @@
 #include "Chart.h"
 #include <QQuickWindow>
 #include <QSGSimpleTextureNode>
+#include <algorithm>
+#include <array>
 #include <numbers>
+#include <utility>
 #include "Mesh.h"
 #include "VAmiga.h"
 
@@ -38,16 +41,27 @@ Chart::append(qreal value1, qreal value2)
     // Keep one more value to the left of the visible area
     while (samples.size() > 2 && samples[1].time < now - timeSpan) samples.pop_front();
     Q_EMIT appended();
+
+    // Don't draw the same picture again
+    if (gauge) {
+        if (std::abs(latest() - drawn) * 500 < maximum) return;
+    } else if (samples.front().time <= now - timeSpan && std::ranges::all_of(samples, [&](const Sample &s) {
+        return s.value1 == samples.back().value1 && s.value2 == samples.back().value2; })) {
+        if (std::exchange(flat, true)) return;
+    } else {
+        flat = false;
+    }
     update();
 }
 
 // Adds points between the given ones to make a line look smooth
 static std::vector<QPointF>
-smoothed(const std::vector<QPointF> &points, double bottom)
+smoothed(const std::vector<QPointF> &points, double bottom, int steps)
 {
-    constexpr int steps = 4;
     std::vector<QPointF> result;
     if (points.empty()) return result;
+    if (steps == 1) return points;
+    result.reserve(points.size() * size_t(steps));
 
     for (size_t i = 0; i + 1 < points.size(); i++) {
         const QPointF p0 = points[i ? i - 1 : 0], p1 = points[i], p2 = points[i + 1], p3 = points[std::min(i + 2, points.size() - 1)];
@@ -67,6 +81,7 @@ Chart::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
 {
     Mesh mesh;
     const double w = width(), h = height();
+    drawn = latest();
 
     if (gauge) {
 
@@ -85,21 +100,21 @@ Chart::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             const float f = float(position - double(nr)), g = 1 - f;
             return QColor::fromRgbF(g * a.redF() + f * b.redF(), g * a.greenF() + f * b.greenF(), g * a.blueF() + f * b.blueF());
         };
-        std::vector<QPointF> points;
-        std::vector<QColor> colors;
-        for (int i = 0; i <= 64; i++) { points.push_back(at(i / 64.0)); colors.push_back(shade(i / 64.0)); }
+        std::array<QPointF, 65> points;
+        std::array<Mesh::Color, 65> colors;
+        for (size_t i = 0; i < points.size(); i++) { points[i] = at(double(i) / 64); colors[i] = shade(double(i) / 64); }
         mesh.line(points, thickness, colors);
 
         // The marker
         const auto marker = at(maximum > 0 ? std::clamp(latest() / maximum, 0.0, 1.0) : 0.0);
         const auto dot = [&](double size, const QColor &color) {
             const double r = size / 4;
-            std::vector<QPointF> circle;
-            for (int i = 0; i <= 24; i++) {
-                const double angle = i * std::numbers::pi / 12;
-                circle.push_back(marker + r * QPointF(std::cos(angle), std::sin(angle)));
+            std::array<QPointF, 25> circle;
+            for (size_t i = 0; i < circle.size(); i++) {
+                const double angle = double(i) * std::numbers::pi / 12;
+                circle[i] = marker + r * QPointF(std::cos(angle), std::sin(angle));
             }
-            mesh.line(circle, 2 * r, { color });
+            mesh.line(circle, 2 * r, color);
         };
         dot(thickness + 5, QColor("#202020"));
         dot(thickness + 1, Qt::white);
@@ -120,6 +135,8 @@ Chart::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     if (samples.size() >= 2) {
         const auto now = samples.back().time;
         std::vector<QPointF> lower, upper;
+        lower.reserve(samples.size());
+        upper.reserve(samples.size());
         bool both = false;
         for (const auto &sample : samples) {
             const double x = std::max(0.0, w - w * double(now - sample.time) / timeSpan);
@@ -127,15 +144,15 @@ Chart::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             upper.push_back({ x, h - h * std::min(1.0, (sample.value1 + sample.value2) / maximum) });
             both |= sample.value2 > 0;
         }
-        lower = smoothed(lower, h);
-        upper = smoothed(upper, h);
+        // Additional points are only needed if the samples are far apart
+        const double distance = w / double(samples.size() - 1);
+        const int steps = std::clamp(int(std::ceil(distance / 3)), 1, 4);
+        lower = smoothed(lower, h, steps);
+        upper = smoothed(upper, h, steps);
 
         const auto area = [&](const std::vector<QPointF> &top, const std::vector<QPointF> &bottom, const QColor &color) {
-            const auto shade = [&](const QPointF &p) { QColor c = color; c.setAlphaF(float(0.75 - 0.5 * p.y() / h)); return c; };
-            for (size_t i = 0; i + 1 < top.size(); i++) {
-                mesh.quad(top[i], top[i + 1], bottom[i + 1], bottom[i],
-                          shade(top[i]), shade(top[i + 1]), shade(bottom[i + 1]), shade(bottom[i]));
-            }
+            const float red = color.redF(), green = color.greenF(), blue = color.blueF();
+            mesh.area(top, bottom, [&](double y) { return Mesh::Color(red, green, blue, float(0.75 - 0.5 * y / h)); });
         };
         std::vector<QPointF> base = lower;
         for (auto &p : base) p.setY(h);
@@ -144,7 +161,7 @@ Chart::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
 
         QColor edge = lineColor;
         edge.setAlphaF(0.5f);
-        mesh.line(upper, 1.5, { edge });
+        mesh.line(upper, 1.5, edge);
     }
     return mesh.update(old);
 }
@@ -220,8 +237,8 @@ Dashboard::values(int kind, double gpuFps) const
         }
     }
     switch (kind) {
-        case 11: return { 1.0 - core.ciaA.getMetrics().idlePercentage };
-        case 12: return { 1.0 - core.ciaB.getMetrics().idlePercentage };
+        case 11: return { machine->ciaActivity(0) };
+        case 12: return { machine->ciaActivity(1) };
         case 13: return { machine->frequency() * double(std::max<qint64>(1, machine->option("CPU.OVERCLOCKING"))) };
         case 14: return { machine->fps() };
         case 15: return { machine->cpuLoad() };

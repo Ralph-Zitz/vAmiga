@@ -133,6 +133,7 @@ LogicView::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     const double signalHeight = std::min(24.0, dy - 4);
     QColor hairline = color;
     hairline.setAlphaF(0.15f);
+    const Mesh::Color ink = color;
 
     auto mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     mono.setPixelSize(11);
@@ -175,19 +176,20 @@ LogicView::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 return other < 0 || other >= segments || data[size_t(other)].values[size_t(nr)] == value;
             };
             if (!value) {
-                mesh.line({ { x, mid }, { x + dx, mid } }, 1, { hairline });
+                mesh.line({ { x, mid }, { x + dx, mid } }, 1, hairline);
                 continue;
             }
 
             // The lines cross each other where the value changes
             const double left = same(i - 1) ? 0 : slope, right = same(i + 1) ? 0 : slope;
             for (const double y : { y1, y2 }) {
-                std::vector<QPointF> points;
-                if (left > 0) points.push_back({ x, mid });
-                points.push_back({ x + left, y });
-                points.push_back({ x + dx - right, y });
-                if (right > 0) points.push_back({ x + dx, mid });
-                mesh.line(points, 1.2, { color });
+                std::array<QPointF, 4> points;
+                size_t count = 0;
+                if (left > 0) points[count++] = { x, mid };
+                points[count++] = { x + left, y };
+                points[count++] = { x + dx - right, y };
+                if (right > 0) points[count++] = { x + dx, mid };
+                mesh.line(std::span(points.data(), count), 1.2, ink);
             }
             write(label(nr, i), { x, y1, dx, signalHeight }, mono, monoMetrics);
         }

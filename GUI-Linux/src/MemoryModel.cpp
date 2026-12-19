@@ -21,10 +21,21 @@ MemoryModel::read(int row) const
     const auto accessor = agnusView ? Accessor::AGNUS : Accessor::CPU;
     const auto addr = u32(row * 16);
 
-    QStringList words;
-    for (u32 i = 0; i < 16; i += 2) words << formatted(debugger.spypeek16(accessor, addr + i), format, 4, 5);
-    return { words.join(' '), QString::fromStdString(debugger.ascDump(accessor, addr, 16)),
-             debugger.getMemSrc(accessor, addr) != MemSrc::NONE };
+    Row result;
+    for (u32 i = 0; i < 8; i++) result.words[i] = debugger.spypeek16(accessor, addr + 2 * i);
+    result.mapped = debugger.getMemSrc(accessor, addr) != MemSrc::NONE;
+    return result;
+}
+
+static QString
+characters(const std::array<quint16, 8> &words)
+{
+    QString result(16, '.');
+    for (int i = 0; i < 16; i++) {
+        const int c = words[size_t(i / 2)] >> (i & 1 ? 0 : 8) & 0xFF;
+        if (c >= 0x20 && c < 0x7F) result[i] = QChar(c);
+    }
+    return result;
 }
 
 QVariant
@@ -37,7 +48,14 @@ MemoryModel::data(const QModelIndex &index, int role) const
     if (it == cache.end()) it = cache.insert(row, read(row));
     if (role == Qt::UserRole) return it->mapped;
     if (index.column() == 0) return formatted(u32(row * 16), format, 6, 8);
-    return index.column() == 1 ? it->words : it->ascii;
+    if (index.column() == 2) return characters(it->words);
+    QString words;
+    words.reserve(48);
+    for (const auto word : it->words) {
+        if (!words.isEmpty()) words += ' ';
+        words += formatted(word, format, 4, 5);
+    }
+    return words;
 }
 
 void

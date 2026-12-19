@@ -91,6 +91,7 @@ public:
     QVariantList drives() const { return driveStatus; }
     double fps() const { return emulatedFps; }
     double cpuLoad() const;
+    double ciaActivity(int nr);             // Share of time a CIA has been awake lately
     double frequency() const { return megahertz; }      // In MHz, without overclocking
     int resyncs() const;
     QVariantList hardDrives() const { return hardDriveStatus; }
@@ -260,6 +261,8 @@ Q_SIGNALS:
     void messageReceived(const CoreMessage &msg);
 
 private:
+
+    struct { QElapsedTimer clock; double activity = 0; } cias[2];
 
     void step(void (vamiga::VAmiga::*command)());
 

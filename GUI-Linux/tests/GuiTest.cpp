@@ -272,6 +272,13 @@ private Q_SLOTS:
         const auto row = model.index(0xF80000 / 16, 0);
         QCOMPARE(row.data().toString(), "F80000");
         QCOMPARE(row.siblingAtColumn(1).data().toString().size(), 39);
+
+        // The text is the same as in the core's own memory dump
+        const auto &debugger = machine.core()->mem.debugger;
+        for (int nr = 0xFC0000 / 16; nr < 0xFC0000 / 16 + 2000; nr++) {
+            const auto ascii = QString::fromStdString(debugger.ascDump(Accessor::CPU, quint32(nr * 16), 16));
+            QCOMPARE(model.index(nr, 2).data().toString(), ascii);
+        }
     }
 
     // Writes into the memory or the custom registers of a machine
@@ -380,7 +387,8 @@ private Q_SLOTS:
         const auto next = pc();
         QVERIFY(inspector.moveGuard(0, -1, QString::number(next, 16)));
         QTRY_COMPARE(breakpoints->count(), 1);
-        machine.toggleRun();
+        machine.reset();            // The same instructions are executed again
+        if (!machine.running()) machine.toggleRun();
         QTRY_VERIFY_WITH_TIMEOUT(!stopped.empty() && !machine.running(), 10000);
         QCOMPARE(qint64(pc()), qint64(next));
         QTRY_COMPARE(mark(program, program->current()), int(RowModel::Enabled));
@@ -418,7 +426,7 @@ private Q_SLOTS:
         QTest::qWait(200);
         poke(machine, 0xDFF09A, 0x7FFF);
         poke(machine, 0xDFF096, 0x7FFF);
-        const quint32 list[] = { 0x01800F00, 0x8001FFFE, 0x0180000F, 0xFFFFFFFE };
+        const quint32 list[] = { 0x01800F00, 0x8001FFFE, 0xFFFFFFFE, 0xFFFFFFFE };     // Waits at the breakpoint
         for (quint32 i = 0; i < 4; i++) poke(machine, 0x1000 + 4 * i, list[i], 4);
         poke(machine, 0xDFF080, 0x1000, 4);
         poke(machine, 0xDFF096, 0x8280);
@@ -444,6 +452,44 @@ private Q_SLOTS:
         for (int kind = 1; kind <= 17; kind++) QVERIFY(!dashboard.values(kind, 60).isEmpty());
         QTRY_VERIFY(dashboard.values(13, 0)[0] > 5 && dashboard.values(13, 0)[0] < 9);
         QCOMPARE(dashboard.values(16, 60)[0], 60.0);
+    }
+
+    // Both CIAs sleep most of the time, unless a short timer keeps them awake
+    void ciaActivity()
+    {
+        Machine machine;
+        machine.installAros();
+        Dashboard dashboard, second;
+        dashboard.setProperty("machine", QVariant::fromValue(&machine));
+        second.setProperty("machine", QVariant::fromValue(&machine));
+        machine.core()->retroShell.press("debugger\n");
+        QTest::qWait(200);
+
+        const auto average = [&](int kind) {
+            double sum = 0;
+            for (int i = 0; i < 10; i++) {
+                QTest::qWait(50);
+                const double value = dashboard.values(kind, 0)[0];
+                if (second.values(kind, 0)[0] != value) return -1.0;        // All windows show the same
+                sum += value;
+            }
+            return sum / 10;
+        };
+        const quint32 bases[] = { 0xBFE001, 0xBFD000 };
+        for (int nr = 0; nr < 2; nr++) {
+            const double before = average(11 + nr);
+            const auto poke8 = [&](quint32 reg, quint32 value) {
+                machine.core()->retroShell.press(QString("w.b $%1 $%2\n").arg(value, 0, 16).arg(bases[nr] + (reg << 8), 0, 16).toStdString());
+            };
+            poke8(4, 2);
+            poke8(5, 0);
+            poke8(14, 0x11);
+            QTest::qWait(200);
+            const double after = average(11 + nr);
+            qInfo("CIA %c: %.4f -> %.4f", 'A' + nr, before, after);
+            QVERIFY(before >= 0 && before < 0.2);
+            QVERIFY(after > 0.5);
+        }
     }
 
     void logicAnalyzer()

@@ -196,6 +196,19 @@ bool Machine::paused() const { return emu->isPaused(); }
 bool Machine::warping() const { return emu->isWarping(); }
 bool Machine::hasAudio() const { return audio && audio->isOpen(); }
 double Machine::cpuLoad() const { return emu->getMetrics().cpuLoad; }
+
+double
+Machine::ciaActivity(int nr)
+{
+    // The core measures the time since the previous call. Hence, all windows must share the result
+    auto &cia = cias[nr];
+    if (!cia.clock.isValid() || cia.clock.elapsed() >= 70) {
+        cia.activity = 1.0 - (nr ? emu->ciaB : emu->ciaA).getMetrics().idlePercentage;
+        cia.clock.start();
+    }
+    return cia.activity;
+}
+
 int Machine::resyncs() const { return int(emu->getMetrics().resyncs); }
 
 bool

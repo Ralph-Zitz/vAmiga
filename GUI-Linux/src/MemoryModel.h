@@ -7,6 +7,7 @@
 #include <QHash>
 #include <QPointer>
 #include <QtQml/qqmlregistration.h>
+#include <array>
 #include "Machine.h"
 
 /* Live view of the 24-bit address space (one million rows with an address, eight
@@ -42,8 +43,9 @@ Q_SIGNALS:
 
 private:
 
+    // Only the bytes are read while the emulator is waiting. They are formatted when they are displayed
     struct Row {
-        QString words, ascii;
+        std::array<quint16, 8> words {};
         bool mapped = false;
         bool operator==(const Row &) const = default;
     };

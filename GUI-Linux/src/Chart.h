@@ -55,6 +55,9 @@ private:
 
     double scaled(double value) const;
 
+    double drawn = 0;                   // The value in the latest picture
+    bool flat = false;                  // All values are the same
+
     bool gauge = false, logarithmic = false;
     qreal maximum = 1;
     QColor color1 = "#3399ff", color2 = "#ff3399", lineColor = Qt::gray;
