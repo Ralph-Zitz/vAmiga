@@ -1908,6 +1908,19 @@ public:
      *  @return true if the picture has changed.
      */
     bool getFrame(RtgFrame &frame) const;
+
+    /** @brief  Provides the memory the picture is copied to
+     *
+     *  If the storage is accessible by the GPU, the picture can be displayed
+     *  without copying it once more. In this case, getFrame() only reports where
+     *  the modified rows are located. The emulator drops the storage by itself if
+     *  the size of the video memory changes.
+     *
+     *  @param  storage The new storage or a null pointer to detach the old one. It
+     *                  must not be deleted before it has been detached.
+     *  @return false if the size of the storage is wrong.
+     */
+    bool setStorage(RtgStorage *storage) const;
 };
 
 

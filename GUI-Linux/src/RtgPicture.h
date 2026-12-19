@@ -6,6 +6,7 @@
 #include <QSize>
 #include <memory>
 #include <rhi/qrhi.h>
+#include "RtgUpload.h"
 #include "VAmiga.h"
 
 /* Draws the picture of the emulated graphics card. Runs on the render thread.
@@ -13,12 +14,18 @@
  * The raw content of the video memory is uploaded and converted by the GPU. Only
  * the rows that the Amiga has drawn since the last call are transferred, so the
  * costs do not depend on the resolution. Moving the mouse pointer or changing the
- * palette does not transfer any pixels at all.
+ * palette does not transfer any pixels at all. With Vulkan, the GPU fetches the
+ * rows by itself (see RtgUpload).
  */
 class RtgPicture {
 
     QRhi *rhi = nullptr;
     vamiga::RtgFrame frame;
+
+    // Where the emulator puts the pixels. Must be detached before it is deleted.
+    std::shared_ptr<vamiga::VAmiga> emu;
+    std::unique_ptr<RtgUpload> storage;
+    vamiga::isize refused = 0;              // Size that couldn't be allocated
 
     std::unique_ptr<QRhiTexture> pixels, palette, cursor, picture;
     std::unique_ptr<QRhiSampler> nearest, linear;
@@ -33,13 +40,17 @@ class RtgPicture {
 
 public:
 
+    RtgPicture() = default;
+    RtgPicture &operator=(RtgPicture &&) = default;
+    ~RtgPicture() { detach(); }
+
     // Creates all resources that do not depend on the screen mode
     void build(QRhi *rhi, QRhiRenderTarget *target);
 
     /* Fetches the current picture and converts it. Returns false if it is the same
      * as before.
      */
-    bool update(QRhiCommandBuffer *cb, const vamiga::VAmiga &emu);
+    bool update(QRhiCommandBuffer *cb, const std::shared_ptr<vamiga::VAmiga> &emu);
 
     // Does the same with a picture from elsewhere
     void convert(QRhiCommandBuffer *cb, vamiga::RtgFrame picture);
@@ -58,6 +69,9 @@ public:
 
 private:
 
+    void attach();
+    void detach();
+    void release();
     void resize();
     void convert(QRhiCommandBuffer *cb);
     void upload(QRhiResourceUpdateBatch *batch);

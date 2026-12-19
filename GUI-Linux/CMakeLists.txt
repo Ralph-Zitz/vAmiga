@@ -58,6 +58,7 @@ set(SOURCES
   src/PointerLock.h      src/PointerLock.cpp
   src/Preferences.h      src/Preferences.cpp
   src/RtgPicture.h       src/RtgPicture.cpp
+  src/RtgUpload.h        src/RtgUpload.cpp
   src/KeyMap.h           src/KeyMap.cpp
   src/MemoryModel.h      src/MemoryModel.cpp
   src/Inspector.h        src/Inspector.cpp      src/RowModel.h

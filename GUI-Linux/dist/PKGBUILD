@@ -14,7 +14,7 @@ url='https://dirkwhoffmann.github.io/vAmiga'
 license=(GPL-3.0-or-later MPL-2.0)
 depends=(gcc-libs glibc qt6-base qt6-declarative qt6-svg sdl3 wayland libxkbcommon alsa-lib zlib
          vulkan-icd-loader hicolor-icon-theme)
-makedepends=(cmake qt6-shadertools wayland-protocols)
+makedepends=(cmake qt6-shadertools vulkan-headers wayland-protocols)
 optdepends=('vulkan-driver: rendering with Vulkan (OpenGL is used otherwise)')
 
 # The build files turn on link-time optimization where it is useful

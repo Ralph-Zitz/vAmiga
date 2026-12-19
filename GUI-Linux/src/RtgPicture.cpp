@@ -44,6 +44,7 @@ void
 RtgPicture::build(QRhi *r, QRhiRenderTarget *target)
 {
     // Start over, because the old resources may belong to another device
+    detach();
     *this = RtgPicture();
     rhi = r;
 
@@ -160,7 +161,7 @@ RtgPicture::upload(QRhiResourceUpdateBatch *batch)
 
     QList<QRhiTextureUploadEntry> entries;
     entries.reserve(qsizetype(frame.changes.size()));
-    for (const auto &[first, count] : frame.changes) {
+    if (!frame.direct) for (const auto &[first, count, addr] : frame.changes) {
         QRhiTextureSubresourceUploadDescription rows(
             raw(frame.data.data() + first * frame.rowBytes, count * frame.rowBytes));
         rows.setDataStride(quint32(frame.rowBytes));
@@ -203,11 +204,45 @@ RtgPicture::upload(QRhiResourceUpdateBatch *batch)
     batch->updateDynamicBuffer(decodeUniforms.get(), 0, sizeof(uniforms), &uniforms);
 }
 
-bool
-RtgPicture::update(QRhiCommandBuffer *cb, const VAmiga &emu)
+// Makes the emulator write the pixels into memory the GPU has access to
+void
+RtgPicture::attach()
 {
-    if (!emu.rtgCard.getFrame(frame)) return false;
+    const auto size = frame.vramSize;
+    if (frame.direct || size == 0 || size == refused) return;
+
+    detach();
+    storage = RtgUpload::create(rhi, size);
+    if (!storage) refused = size;
+    else if (!emu->rtgCard.setStorage(storage.get())) storage.reset();
+
+    // The memory belongs to the device and has to be gone before Qt deletes it
+    if (storage) rhi->addCleanupCallback(this, [this](QRhi *) { release(); });
+}
+
+void
+RtgPicture::detach()
+{
+    if (!storage) return;
+    rhi->removeCleanupCallback(this);
+    release();
+}
+
+void
+RtgPicture::release()
+{
+    if (storage) emu->rtgCard.setStorage(nullptr);
+    storage.reset();
+}
+
+bool
+RtgPicture::update(QRhiCommandBuffer *cb, const std::shared_ptr<VAmiga> &core)
+{
+    if (emu != core) { detach(); emu = core; }
+
+    if (!emu->rtgCard.getFrame(frame)) return false;
     convert(cb);
+    attach();
     return true;
 }
 
@@ -223,7 +258,12 @@ RtgPicture::convert(QRhiCommandBuffer *cb)
 {
     resize();
     const QSize area = size();
-    if (area.isEmpty()) return;
+    const bool direct = frame.direct && !frame.changes.empty();
+    if (area.isEmpty()) {
+        if (direct) storage->release();
+        return;
+    }
+    if (direct) storage->record(cb, pixels.get(), rawFormat(frame.mode.format).second, frame);
 
     auto *batch = rhi->nextResourceUpdateBatch();
     upload(batch);

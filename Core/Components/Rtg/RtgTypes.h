@@ -192,7 +192,12 @@ struct RtgCursor
 struct RtgFrame
 {
     /// Range of rows
-    struct Rows { i32 first, count; };
+    struct Rows
+    {
+        i32 first;                          ///< Number of the first row
+        i32 count;                          ///< Number of rows
+        isize addr = 0;                     ///< Location of the first row in the video memory
+    };
 
     u64 nr = 0;                             ///< Number of the picture (0 = none)
     RtgMode mode;                           ///< Screen mode
@@ -201,6 +206,34 @@ struct RtgFrame
     isize rowBytes = 0;                     ///< Size of a single row
     std::vector<u8> data;                   ///< Raw pixels, one row after the other
     std::vector<Rows> changes;              ///< Rows updated by the latest call
+    bool fresh = false;                     ///< All rows have been updated
+    bool direct = false;                    ///< The pixels are in the RtgStorage and not in 'data'
+    isize vramSize = 0;                     ///< Size of the video memory
+};
+
+/** Memory provided by the viewer that receives a copy of the video memory
+ *
+ *  A viewer can hand over memory the GPU has access to, which saves it from
+ *  copying the pixels. See RtgCardAPI::setStorage().
+ */
+class RtgStorage
+{
+public:
+
+    u8 *ptr = nullptr;                      ///< Start address
+    isize size = 0;                         ///< Must match the size of the video memory
+
+    virtual ~RtgStorage() = default;
+
+    /** Checks whether the memory is being read. If so, the emulator leaves it alone
+     *  and RtgCardAPI::getFrame() returns no new picture. Called by both threads.
+     */
+    virtual bool busy() const = 0;
+
+    /** Called if getFrame() reports changes. From now on, the memory counts as busy
+     *  until the viewer has read it.
+     */
+    virtual void claim() = 0;
 };
 
 /// Runtime state of the graphics card.

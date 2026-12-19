@@ -36,14 +36,18 @@ RtgDisplay::publish(VideoMemory &vram, const RtgMode &newMode,
     constexpr auto shift = VideoMemory::PAGE_SHIFT;
 
     std::unique_lock lock(mutex, std::try_to_lock);
-    if (!lock) return false;
+    if (!lock || (storage && storage->busy())) return false;
 
     auto next = serial + 1;
     bool changed = false;
 
-    if (memory.size != vram.size()) {
+    if (size != vram.size()) {
 
-        memory.init(vram.size(), u8(0));
+        // Return to the buffer until the GUI has provided a storage of the new size
+        storage = nullptr;
+        buffer.init(vram.size(), u8(0));
+        memory = buffer.ptr;
+        size = buffer.size;
         stamps.assign(usize(vram.pages()), next);
         vram.touchAll();
         reset = next;
@@ -57,7 +61,7 @@ RtgDisplay::publish(VideoMemory &vram, const RtgMode &newMode,
 
             if (!vram.fetch(i)) continue;
 
-            std::memcpy(memory.ptr + (i << shift), vram.ptr() + (i << shift), 1 << shift);
+            std::memcpy(memory + (i << shift), vram.ptr() + (i << shift), 1 << shift);
             stamps[i] = next;
             changed = true;
         }
@@ -72,6 +76,30 @@ RtgDisplay::publish(VideoMemory &vram, const RtgMode &newMode,
 }
 
 bool
+RtgDisplay::setStorage(RtgStorage *newStorage)
+{
+    std::lock_guard lock(mutex);
+
+    if (newStorage == storage) return true;
+
+    if (newStorage) {
+
+        if (!size || newStorage->size != size) return false;
+        std::memcpy(newStorage->ptr, memory, size);
+        buffer.dealloc();
+        memory = newStorage->ptr;
+
+    } else {
+
+        buffer.init(size, u8(0));
+        std::memcpy(buffer.ptr, memory, size);
+        memory = buffer.ptr;
+    }
+    storage = newStorage;
+    return true;
+}
+
+bool
 RtgDisplay::fetch(RtgFrame &frame)
 {
     constexpr auto shift = VideoMemory::PAGE_SHIFT;
@@ -79,16 +107,19 @@ RtgDisplay::fetch(RtgFrame &frame)
     std::lock_guard lock(mutex);
 
     frame.changes.clear();
-    if (frame.nr == serial) return false;
+    if (frame.nr == serial || (storage && storage->busy())) return false;
 
     auto rows = mode.rows();
     auto rowBytes = rtgBytes(mode.format, mode.width);
     bool all = frame.nr < reset || frame.nr > serial || frame.mode != mode;
 
+    // The pixels are missing if the previous picture was located in a storage
+    if (!storage && frame.direct) all = true;
+
     if (all) {
 
         frame.rowBytes = rowBytes;
-        frame.data.assign(usize(rows * rowBytes), 0);
+        frame.data.assign(storage ? 0 : usize(rows * rowBytes), 0);
     }
 
     for (i32 row = 0; row < rows; row++) {
@@ -99,7 +130,7 @@ RtgDisplay::fetch(RtgFrame &frame)
         (line - mode.split) / mode.repeat * isize(mode.pitch);
 
         // Skip rows that are unchanged or located outside the video memory
-        if (addr + rowBytes > memory.size) continue;
+        if (addr + rowBytes > size) continue;
         if (!all) {
 
             bool modified = false;
@@ -109,19 +140,29 @@ RtgDisplay::fetch(RtgFrame &frame)
             if (!modified) continue;
         }
 
-        std::memcpy(frame.data.data() + row * rowBytes, memory.ptr + addr, rowBytes);
+        if (!storage) std::memcpy(frame.data.data() + row * rowBytes, memory + addr, rowBytes);
 
         // Merge adjacent rows
-        if (!frame.changes.empty() && frame.changes.back().first + frame.changes.back().count == row) {
-            frame.changes.back().count++;
-        } else {
-            frame.changes.push_back({ row, 1 });
+        if (!frame.changes.empty()) {
+
+            auto &last = frame.changes.back();
+            if (last.first + last.count == row && last.addr + last.count * isize(mode.pitch) == addr) {
+                last.count++;
+                continue;
+            }
         }
+        frame.changes.push_back({ row, 1, addr });
     }
 
     // In a new picture, all rows count as modified
-    if (all) frame.changes.assign(1, { 0, rows });
+    if (all && !storage) frame.changes.assign(1, { 0, rows });
 
+    // Lock the memory until the GUI has read it
+    if (storage && !frame.changes.empty()) storage->claim();
+
+    frame.fresh = all;
+    frame.direct = storage != nullptr;
+    frame.vramSize = size;
     frame.nr = serial;
     frame.mode = mode;
     frame.palette = palette;

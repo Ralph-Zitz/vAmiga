@@ -14,6 +14,7 @@
 #include "AmigaScreen.h"
 #include "App.h"
 #include "RtgPicture.h"
+#include <QVulkanInstance>
 #include <QOffscreenSurface>
 
 using namespace vamiga;
@@ -465,6 +466,65 @@ private Q_SLOTS:
         machine->setOption("CPU.REVISION", int(cpu));
         machine->togglePower();
         QTRY_VERIFY(machine->powered());
+    }
+
+    // Lets the GPU fetch rows from the video memory on its own
+    void cardUpload()
+    {
+        if (QGuiApplication::platformName() == "offscreen") QSKIP("Vulkan needs a window system");
+        QVulkanInstance instance;
+        instance.setExtensions(QRhiVulkanInitParams::preferredInstanceExtensions());
+        if (!instance.create()) QSKIP("Vulkan is not available");
+        QRhiVulkanInitParams params;
+        params.inst = &instance;
+        const std::unique_ptr<QRhi> rhi(QRhi::create(QRhi::Vulkan, &params));
+        if (!rhi) QSKIP("Vulkan is not available");
+
+        constexpr int width = 100, height = 60, size = 1 << 20;
+        const auto storage = RtgUpload::create(rhi.get(), size);
+        QVERIFY(storage && storage->ptr && storage->size == size && !storage->busy());
+        for (int i = 0; i < size; i++) storage->ptr[i] = u8(u32(i) * 2654435761u >> 13);
+
+        for (const auto &[format, bytes] : { std::pair(QRhiTexture::R8, 1), { QRhiTexture::RG8, 2 }, { QRhiTexture::RGBA8, 4 } }) {
+
+            const std::unique_ptr<QRhiTexture> texture(rhi->newTexture(format, { width, height }, 1, QRhiTexture::UsedAsTransferSource));
+            QVERIFY(texture->create());
+            std::vector<u8> expected(size_t(width * height * bytes));
+
+            // The first picture has a split screen and misses some rows. The last one has no valid pitch.
+            for (int round = 0; round < 4; round++) {
+
+                RtgFrame frame;
+                frame.direct = true;
+                frame.fresh = round == 0;
+                frame.mode.pitch = round == 3 ? 4 * bytes : 128 * bytes;
+                frame.rowBytes = width * bytes;
+                if (round == 0) frame.changes = { { 0, 20, 4096 }, { 20, 30, 0 } };
+                if (round == 1) frame.changes = { { 7, 1, 50000 }, { 50, 10, 300000 } };
+                if (round == 2) frame.changes = { { 59, 1, size - frame.rowBytes } };
+                if (round == 3) frame.changes = { { 10, 5, 8000 } };
+                for (const auto &[first, count, addr] : frame.changes) {
+                    for (int i = 0; i < count; i++) {
+                        std::copy_n(storage->ptr + addr + i * frame.mode.pitch, frame.rowBytes, expected.begin() + (first + i) * frame.rowBytes);
+                    }
+                }
+
+                QRhiCommandBuffer *cb = nullptr;
+                QRhiReadbackResult result;
+                QCOMPARE(rhi->beginOffscreenFrame(&cb), QRhi::FrameOpSuccess);
+                storage->claim();
+                QVERIFY(storage->busy());
+                storage->record(cb, texture.get(), bytes, frame);
+                QVERIFY(storage->busy());
+                auto *batch = rhi->nextResourceUpdateBatch();
+                batch->readBackTexture(QRhiReadbackDescription(texture.get()), &result);
+                cb->resourceUpdate(batch);
+                rhi->endOffscreenFrame();
+                QVERIFY(!storage->busy());
+                QCOMPARE(result.data.size(), qsizetype(expected.size()));
+                QVERIFY(std::equal(expected.begin(), expected.end(), reinterpret_cast<const u8 *>(result.data.constData())));
+            }
+        }
     }
 
     // Lets the Picasso II+ draw a picture

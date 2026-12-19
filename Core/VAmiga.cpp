@@ -1085,6 +1085,13 @@ RtgCardAPI::getFrame(RtgFrame &frame) const
     return rtgCard->display.fetch(frame);
 }
 
+bool
+RtgCardAPI::setStorage(RtgStorage *storage) const
+{
+    VAMIGA_PUBLIC
+    return rtgCard->display.setStorage(storage);
+}
+
 
 //
 // Ports (SerialPort)

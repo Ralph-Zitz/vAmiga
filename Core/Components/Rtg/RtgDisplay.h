@@ -26,13 +26,21 @@ namespace vamiga {
  *
  * The emulator thread never waits. If the GUI is reading, publish() does nothing
  * and returns false. The card tries again a little later then.
+ *
+ * The GUI can provide the memory for the copy. If the GPU has access to it, the
+ * pages copied by publish() are the only ones the CPU has to move.
  */
 class RtgDisplay {
 
     std::mutex mutex;
 
     // Copy of the video memory, as seen by the GUI
-    Buffer<u8> memory;
+    u8 *memory = nullptr;
+    isize size = 0;
+
+    // Where the copy is located. Without a storage, the buffer is utilized
+    Buffer<u8> buffer;
+    RtgStorage *storage = nullptr;
 
     // Number of the frame that has modified a page most recently
     std::vector<u64> stamps;
@@ -60,6 +68,7 @@ public:
     // Called by the GUI
     bool isActive() const { return active; }
     bool fetch(RtgFrame &frame);
+    bool setStorage(RtgStorage *storage);
 
 private:
 

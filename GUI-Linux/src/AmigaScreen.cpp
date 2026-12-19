@@ -255,7 +255,7 @@ private:
 
     void renderCard(QRhiCommandBuffer *cb)
     {
-        if (!rtgPicture.update(cb, *emu) && configured) return;
+        if (!rtgPicture.update(cb, emu) && configured) return;
         rtgPicture.draw(cb, renderTarget(), paused);
         configured = true;
     }
