@@ -81,7 +81,8 @@ connect devices. The options `MIDI_DEVICE_OUT` and `MIDI_DEVICE_IN` cannot be us
 core's MIDI component is not registered in class `Amiga`. This has been left as it is.
 
 ## Beyond the macOS app: graphics cards
-- [~] Picasso II+ (Zorro II, 2 MB, Cirrus Logic GD5428), not yet tested with Picasso96
+- [x] Picasso II+ (Zorro II, 2 MB, Cirrus Logic GD5428), tested with Picasso96 on
+      Workbench 3.2.3 (A1200, 800 x 600 in 24 bits)
 - [x] All screen modes of the chip in 4 to 32 bits, converted and scaled by the GPU
 - [x] Automatic switching between the card and the native video, screenshots, snapshots
 - [ ] Virtual card for high resolutions
