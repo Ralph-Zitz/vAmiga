@@ -237,6 +237,7 @@ bool Machine::tracking() const { return emu->isTracking(); }
 bool Machine::halted() const { return emu->cpu.getInfo().halt; }
 int Machine::speed() const { return int(emu->get(Opt::AMIGA_SPEED_BOOST)); }
 int Machine::warpMode() const { return int(emu->get(Opt::AMIGA_WARP_MODE)); }
+int Machine::acceleration() const { return int(std::max<i64>(1, emu->get(Opt::CPU_OVERCLOCKING))); }
 
 void
 Machine::setSpeed(int percent)
@@ -268,11 +269,10 @@ Machine::stateDescription() const
 QVariantMap
 Machine::activity(int type, double gpuFps) const
 {
-    const double acceleration = double(std::max<i64>(1, emu->get(Opt::CPU_OVERCLOCKING)));
     const double fill = emu->audioPort.getMetrics().fillLevel;
 
     switch (type) {
-        case 0: return { { "text", QString("%1 MHz").arg(megahertz * acceleration, 0, 'f', 2) }, { "level", megahertz / 14.0 } };
+        case 0: return { { "text", QString("%1 MHz").arg(frequency(), 0, 'f', 2) }, { "level", megahertz / 14.0 } };
         case 1: return { { "text", QString("%1 Hz").arg(qRound(emulatedFps)) }, { "level", emulatedFps / 120.0 } };
         case 2: return { { "text", QString("%1% CPU").arg(qRound(100 * cpuLoad())) }, { "level", cpuLoad() }, { "load", true } };
         case 3: return { { "text", QString("%1 FPS").arg(qRound(gpuFps)) }, { "level", gpuFps / 120.0 } };

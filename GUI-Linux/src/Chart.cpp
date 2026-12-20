@@ -239,7 +239,7 @@ Dashboard::values(int kind, double gpuFps) const
     switch (kind) {
         case 11: return { machine->ciaActivity(0) };
         case 12: return { machine->ciaActivity(1) };
-        case 13: return { machine->frequency() * double(std::max<qint64>(1, machine->option("CPU.OVERCLOCKING"))) };
+        case 13: return { machine->frequency() };
         case 14: return { machine->fps() };
         case 15: return { machine->cpuLoad() };
         case 16: return { gpuFps };

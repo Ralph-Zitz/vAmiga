@@ -51,7 +51,8 @@ Rectangle {
         }
         visible: !tile.wave
         gauge: tile.gauge
-        maximum: tile.type.max ?? 1
+        // An accelerated CPU gets a larger scale, so that its nominal speed is always in the middle
+        maximum: (tile.type.max ?? 1) * (tile.kind === 13 && tile.machine ? tile.machine.acceleration : 1)
         logarithmic: !!tile.type.log
         lineColor: palette.text
         gradient: tile.type.balanced ? ["#e0392d", "#f08c28", "#f0c828", "#48b858", "#f0c828", "#f08c28", "#e0392d"]

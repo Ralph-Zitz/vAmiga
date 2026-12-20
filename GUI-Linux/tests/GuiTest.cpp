@@ -468,6 +468,8 @@ private Q_SLOTS:
         QCOMPARE(dashboard.values(6, 0).value(0), 0.0);
         for (int kind = 1; kind <= 17; kind++) QVERIFY(!dashboard.values(kind, 60).isEmpty());
         QTRY_VERIFY(dashboard.values(13, 0)[0] > 5 && dashboard.values(13, 0)[0] < 9);
+        machine.setOption("CPU.OVERCLOCKING", 12);
+        QTRY_VERIFY(dashboard.values(13, 0)[0] > 70 && dashboard.values(13, 0)[0] < 100);
         QCOMPARE(dashboard.values(16, 60)[0], 60.0);
     }
 

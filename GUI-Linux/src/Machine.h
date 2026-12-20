@@ -62,6 +62,7 @@ class Machine : public QObject {
     Q_PROPERTY(QString z3RamProblem READ z3RamProblem NOTIFY optionsChanged)
     Q_PROPERTY(int speed READ speed WRITE setSpeed NOTIFY optionsChanged)
     Q_PROPERTY(int warpMode READ warpMode NOTIFY optionsChanged)
+    Q_PROPERTY(int acceleration READ acceleration NOTIFY optionsChanged)
     Q_PROPERTY(QVariantList servers READ servers NOTIFY serversChanged)
     Q_PROPERTY(int gameDevice1 READ gameDevice1 WRITE setGameDevice1 NOTIFY gameDevicesChanged)
     Q_PROPERTY(int gameDevice2 READ gameDevice2 WRITE setGameDevice2 NOTIFY gameDevicesChanged)
@@ -95,7 +96,8 @@ public:
     double fps() const { return emulatedFps; }
     double cpuLoad() const;
     double ciaActivity(int nr);             // Share of time a CIA has been awake lately
-    double frequency() const { return megahertz; }      // In MHz, without overclocking
+    int acceleration() const;                           // Overclocking factor (1 = original speed)
+    double frequency() const { return megahertz * acceleration(); }     // CPU frequency in MHz
     int resyncs() const;
     QVariantList hardDrives() const { return hardDriveStatus; }
     bool tracking() const;

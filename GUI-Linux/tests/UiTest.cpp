@@ -13,6 +13,7 @@
 #include "VAmiga.h"
 #include "AmigaScreen.h"
 #include "App.h"
+#include "Chart.h"
 #include "RtgPicture.h"
 #include <QVulkanInstance>
 #include <QOffscreenSurface>
@@ -1066,6 +1067,22 @@ private Q_SLOTS:
         QQuickWindow *dashboard = nullptr;
         QTRY_VERIFY((dashboard = titled("Dashboard")) != nullptr);
         QTest::qWait(500);
+
+        // The scale of the CPU frequency grows with the acceleration
+        const auto scales = [&](double maximum) {
+            std::function<bool(QQuickItem *)> find = [&](QQuickItem *item) {
+                if (auto *chart = qobject_cast<Chart *>(item); chart && chart->property("maximum").toDouble() == maximum) return true;
+                const auto children = item->childItems();
+                return std::any_of(children.begin(), children.end(), find);
+            };
+            return find(dashboard->contentItem());
+        };
+        QVERIFY(scales(14) && !scales(168));
+        QVERIFY(machine->setOption("CPU.OVERCLOCKING", 12));
+        QTRY_VERIFY(scales(168) && !scales(14));
+        QVERIFY(machine->setOption("CPU.OVERCLOCKING", 0));
+        QTRY_VERIFY(scales(14));
+
         QVERIFY(click(dashboard, "Open another dashboard"));
         QTRY_VERIFY(titled("Dashboard – Chip RAM"));
         dashboard->close();
