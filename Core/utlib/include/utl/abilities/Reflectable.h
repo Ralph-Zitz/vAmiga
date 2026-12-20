@@ -149,7 +149,8 @@ template <class T, typename E> struct Reflectable {
 
         for (isize i = T::minVal; i <= T::maxVal; i += isBitField() ? i : 1) {
             if (mask & (isBitField() ? i : isize(1) << i)) {
-                result += (result.empty() ? "" : " | ") + string(key(E(i), withPrefix));
+                if (!result.empty()) result += " | ";
+                result += key(E(i), withPrefix);
             }
         }
 

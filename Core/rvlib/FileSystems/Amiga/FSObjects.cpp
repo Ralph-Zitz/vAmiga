@@ -29,7 +29,8 @@ FSString::FSString(const char *c, isize limit) : limit(limit)
 {
     assert(c != nullptr);
 
-    str.assign(c, strnlen(c, limit));
+    // Not using strnlen() here avoids a bogus overread warning in GCC
+    for (isize i = 0; i < limit && c[i]; i++) str.push_back(c[i]);
 }
 
 FSString::FSString(const u8 *bcpl, isize limit) : limit(limit)
