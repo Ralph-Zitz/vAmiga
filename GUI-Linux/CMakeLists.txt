@@ -194,3 +194,21 @@ endfunction()
 install_icons(AppIcon.appiconset apps vamiga)
 install_icons(ADFIcon.iconset mimetypes application-x-amiga-adf)
 install_icons(HDFIcon.iconset mimetypes application-x-amiga-hdf)
+
+# AppImage: use "cmake --build <dir> --target appimage". The installed
+# program looks for libraries in ../lib (see qt_standard_project_setup). The old format of this
+# entry also applies to the libraries that are loaded by other libraries.
+target_link_options(vamiga PRIVATE LINKER:--disable-new-dtags)
+set(VAMIGA_APPIMAGE_RUNTIME "" CACHE FILEPATH "AppImage runtime to use (empty: download the official one)")
+get_target_property(QMAKE Qt6::qmake IMPORTED_LOCATION)
+add_custom_target(appimage
+  COMMAND ${CMAKE_COMMAND}
+    -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+    -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}
+    -DARCH=${CMAKE_SYSTEM_PROCESSOR}
+    -DQMAKE=${QMAKE}
+    -DSTRIP=${CMAKE_STRIP}
+    -DOBJDUMP=${CMAKE_OBJDUMP}
+    -DRUNTIME=${VAMIGA_APPIMAGE_RUNTIME}
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/dist/AppImage.cmake
+  DEPENDS vamiga USES_TERMINAL VERBATIM)

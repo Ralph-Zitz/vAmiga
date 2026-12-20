@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFile>
 #include <QIcon>
+#include <QFile>
 #include <QMap>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -82,10 +83,19 @@ runBenchmark(QQuickWindow *window, int seconds, const QString &screenshot)
 int
 main(int argc, char *argv[])
 {
+    // An AppImage cannot load the theme plugins of the system. The desktop portal provides dark
+    // mode and the file dialogs instead. Programs started by the app keep the original setting.
+    const QByteArray theme = qgetenv("QT_QPA_PLATFORMTHEME");
+    const QByteArray appDir = qgetenv("APPDIR");
+    const bool bundled = !appDir.isEmpty() && QFile::symLinkTarget("/proc/self/exe").startsWith(QFile::decodeName(appDir) + "/");
+    if (bundled) qputenv("QT_QPA_PLATFORMTHEME", "xdgdesktopportal");
+
     QGuiApplication application(argc, argv);
+    if (bundled) theme.isNull() ? qunsetenv("QT_QPA_PLATFORMTHEME") : qputenv("QT_QPA_PLATFORMTHEME", theme);
     QGuiApplication::setApplicationName("vAmiga");
     QGuiApplication::setApplicationVersion("6.0b1");
     QGuiApplication::setDesktopFileName("vamiga");
+    QIcon::setThemeSearchPaths(QIcon::themeSearchPaths() << QGuiApplication::applicationDirPath() + "/../share/icons");
     QGuiApplication::setWindowIcon(QIcon::fromTheme("vamiga"));
 
     QCommandLineParser parser;

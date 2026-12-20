@@ -34,6 +34,21 @@ faster version. On other systems, use
 
     sudo cmake --install GUI-Linux/build --component vamiga
 
+### AppImage
+
+    cmake --build GUI-Linux/build --target appimage -j$(nproc)
+
+creates `GUI-Linux/build/vAmiga-x86_64.AppImage`, a single file that contains Qt and all other
+libraries. It runs without installation. Only the graphics drivers and some basic libraries are
+taken from the system. It follows the dark mode of the desktop, but not its other colors and fonts. After `optimize.sh`, use `GUI-Linux/build/pgo/build` to pack the faster version.
+
+The AppImage runs on systems whose C library (glibc) is at least as new as the one it was built with.
+The required version is shown at the end. This requires `mksquashfs` (package `squashfs-tools`) and,
+for the first time, an internet connection to download the official AppImage runtime. Set
+`VAMIGA_APPIMAGE_RUNTIME` to use a local copy.
+
+If the system cannot mount AppImages (FUSE is missing), start it with `--appimage-extract-and-run`.
+
 ## Files
 
 Settings are stored in `~/.config/vAmiga/vamiga.ini`, recently used files in
