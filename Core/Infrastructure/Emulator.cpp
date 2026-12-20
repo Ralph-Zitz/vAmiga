@@ -287,16 +287,46 @@ Emulator::computeFrame()
 
     if (config.runAhead > 0) {
 
+        // Start with the configured number of frames
+        if (requestedRunAhead != config.runAhead) {
+
+            requestedRunAhead = runAhead = config.runAhead;
+            frameCosts = cloneCosts = 0.0;
+            spareTime = overload = 0;
+            patience = 250;
+            isDirty = true;
+        }
+
         try {
 
             // Run the main instance
+            auto start = utl::Time::now();
+            auto cloneTime = utl::Time(0);
+            isize frames = 1;
             main.computeFrame();
 
-            // Recreate the run-ahead instance if necessary
-            if (isDirty || RUA_ON_STEROIDS) recreateRunAheadInstance();
+            if (runAhead > 0) {
 
-            // Run the runahead instance
-            ahead->computeFrame();
+                // Recreate the run-ahead instance if necessary
+                if (isDirty || RUA_ON_STEROIDS) {
+
+                    auto cloning = utl::Time::now();
+                    cloneRunAheadInstance();
+                    cloneTime = utl::Time::now() - cloning;
+
+                    // Advance to the proper frame
+                    ahead->fastForward(runAhead - 1);
+                    frames += runAhead - 1;
+                }
+
+                // Run the run-ahead instance
+                ahead->computeFrame();
+                frames++;
+            }
+            showAhead = runAhead > 0;
+
+            auto frameTime = utl::Time::now() - start - cloneTime;
+            adjustRunAhead(frameTime.asSeconds() / double(frames), cloneTime.asSeconds());
 
         } catch (StateChangeException &) {
 
@@ -307,6 +337,7 @@ Emulator::computeFrame()
     } else {
 
         // Only run the main instance
+        showAhead = false;
         main.computeFrame();
     }
 }
@@ -337,26 +368,63 @@ Emulator::cloneRunAheadInstance()
 }
 
 void
-Emulator::recreateRunAheadInstance()
+Emulator::adjustRunAhead(double frameTime, double cloneTime)
 {
-    assert(main.config.runAhead > 0);
+    // There is no deadline in warp mode
+    if (isWarping()) return;
 
-    auto &config = main.getConfig();
+    // Only recreating the run-ahead instance involves cloning
+    bool recreated = cloneTime > 0.0;
 
-    // Clone the main instance
-    if CONSTEXPR (LOG_RUA != LOG_OFF) {
-        utl::StopWatch watch("Run-ahead: Clone");
-        cloneRunAheadInstance();
-    } else {
-        cloneRunAheadInstance();
+    // Smooth out the measured values
+    auto smooth = [](double &avg, double value) { avg = avg > 0.0 ? 0.8 * avg + 0.2 * value : value; };
+    smooth(frameCosts, frameTime);
+    if (recreated) smooth(cloneCosts, cloneTime);
+
+    // Computes the share of the available time that is needed to compute some frames
+    auto load = [&](isize frames) { return double(frames) * frameCosts * main.refreshRate(); };
+    auto cloneLoad = cloneCosts * main.refreshRate();
+
+    // Step back immediately if the time is too short
+    auto old = runAhead;
+    if (recreated) {
+        while (runAhead > 1 && load(runAhead + 1) + cloneLoad > 0.85) runAhead--;
     }
 
-    // Advance to the proper frame
-    if CONSTEXPR (LOG_RUA != LOG_OFF) {
-        utl::StopWatch watch("Run-ahead: Fast-forward");
-        ahead->fastForward(config.runAhead - 1);
-    } else {
-        ahead->fastForward(config.runAhead - 1);
+    /* If even a single additional frame is too much, do without the run-ahead
+     * instance. A few slow frames are normal, because many host computers need
+     * some time to raise their clock frequency. The audio buffer covers them.
+     */
+    overload = runAhead > 0 && load(2) > 0.85 ? overload + 1 : 0;
+    if (overload >= 10) {
+
+        runAhead = 0;
+        overload = 0;
+        patience = std::min(2 * patience, isize(4000));
+    }
+
+    /* Only step forward if there has been plenty of time for a while. Beyond the
+     * first frame, additional costs only arise when the instance is recreated.
+     * The first step is a trial: A host computer with little to do runs at a low
+     * clock frequency, so it can't be predicted if there is enough time.
+     */
+    if (runAhead < old || runAhead >= requestedRunAhead) {
+        spareTime = 0;
+    } else if (runAhead == 0) {
+        spareTime = load(1) < 0.7 ? spareTime + 1 : 0;
+    } else if (recreated) {
+        spareTime = load(runAhead + 2) + cloneLoad < 0.7 ? spareTime + 1 : 0;
+    }
+    if (spareTime >= (runAhead ? 250 : patience)) {
+
+        runAhead++;
+        spareTime = 0;
+    }
+
+    if (runAhead != old) {
+
+        isDirty = true;
+        logmsg(LOG_RUA, "Running %td instead of %td frames ahead\n", runAhead, requestedRunAhead);
     }
 }
 
@@ -414,7 +482,7 @@ Emulator::getTexture() const
     if (isRunning()) {
 
         // In run-ahead mode, return the texture from the run-ahead instance
-        if (main.config.runAhead > 0) {
+        if (main.config.runAhead > 0 && showAhead) {
             return ahead->videoPort.getTexture();
         }
 
@@ -434,7 +502,7 @@ Emulator::getXrayTexture() const
     if (isRunning()) {
 
         // In run-ahead mode, return the texture from the run-ahead instance
-        if (main.config.runAhead > 0) {
+        if (main.config.runAhead > 0 && showAhead) {
             return ahead->videoPort.getXrayTexture();
         }
 

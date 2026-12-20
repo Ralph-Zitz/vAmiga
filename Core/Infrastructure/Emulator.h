@@ -15,6 +15,7 @@
 #include "Host.h"
 #include "Thread.h"
 #include "CmdQueue.h"
+#include <atomic>
 #include <future>
 #include <functional>
 
@@ -47,6 +48,35 @@ private:
     
     // Indicates if the run-ahead instance needs to be updated (only accessed by the emulator thread)
     bool isDirty = true;
+
+    /* Number of frames the run-ahead instance is really ahead (0 = not in use)
+     *
+     * After each user input, the run-ahead instance has to be recreated, and all
+     * frames it is ahead have to be computed again. If the host computer can't
+     * manage this in the time of a single frame, the emulator slows down while
+     * the mouse is moving and the audio stutters. Therefore, the configured
+     * number of frames is reduced to what the host computer is capable of.
+     */
+    isize runAhead = 0;
+
+    // Indicates if the run-ahead instance provides the picture (read by the GUI)
+    std::atomic<bool> showAhead = false;
+
+    // The configured value 'runAhead' was derived from
+    isize requestedRunAhead = 0;
+
+    // Average time in seconds to compute a frame and to clone the main instance
+    double frameCosts = 0.0;
+    double cloneCosts = 0.0;
+
+    // Number of successive measurements with enough time for another frame
+    isize spareTime = 0;
+
+    // Number of successive frames without enough time for a run-ahead instance
+    isize overload = 0;
+
+    // Number of frames to wait before the run-ahead instance is tried again
+    isize patience = 250;
 
     // Incoming external events
     CmdQueue cmdQueue;
@@ -158,8 +188,8 @@ private:
     // Clones the run-ahead instance
     void cloneRunAheadInstance();
 
-    // Clones the run-ahead instance and fast forwards it to the proper frame
-    void recreateRunAheadInstance();
+    // Adapts the number of run-ahead frames to the speed of the host computer
+    void adjustRunAhead(double frameTime, double cloneTime);
 
 
     //

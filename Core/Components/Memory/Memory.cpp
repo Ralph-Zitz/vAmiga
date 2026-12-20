@@ -467,6 +467,7 @@ Memory::operator << (SerReader &worker)
     worker.copy(fast, fastSize);
     worker.copy(mobo, moboSize);
     worker.copy(z3, z3Size);
+    markPages();
 }
 
 void
@@ -603,21 +604,21 @@ void
 Memory::allocFast(i32 bytes, bool update)
 {
     config.fastSize = bytes;
-    alloc(fastAllocator, bytes, update);
+    alloc(fastAllocator, fastPages, bytes, update);
 }
 
 void
 Memory::allocMobo(i32 bytes, bool update)
 {
     config.moboSize = bytes;
-    alloc(moboAllocator, bytes, update);
+    alloc(moboAllocator, moboPages, bytes, update);
 }
 
 void
 Memory::allocZ3(i32 bytes, bool update)
 {
     config.z3Size = bytes;
-    alloc(z3Allocator, bytes, update);
+    alloc(z3Allocator, z3Pages, bytes, update);
 }
 
 void
@@ -658,6 +659,32 @@ Memory::alloc(Buffer<u8> &buf, isize bytes, bool update)
 }
 
 void
+Memory::alloc(Buffer<u8> &buf, PageTracker &pages, isize bytes, bool update)
+{
+    if (bytes != buf.size) pages.init(bytes);
+    alloc(buf, bytes, update);
+}
+
+void
+Memory::clone(Buffer<u8> &buf, PageTracker &pages, const Buffer<u8> &other, const PageTracker &otherPages)
+{
+    if (buf.size != other.size) {
+
+        buf.alloc(other.size);
+        pages.init(buf.size);
+    }
+    if (buf.size == other.size) pages.sync(buf.ptr, otherPages, other.ptr, buf.size);
+}
+
+void
+Memory::markPages()
+{
+    fastPages.markAll();
+    moboPages.markAll();
+    z3Pages.markAll();
+}
+
+void
 Memory::alloc(Buffer<u8> &buf, isize bytes, u32 &mask, bool update)
 {
     // Set the memory mask
@@ -670,6 +697,8 @@ Memory::alloc(Buffer<u8> &buf, isize bytes, u32 &mask, bool update)
 void
 Memory::fillRamWithInitPattern()
 {
+    markPages();
+
     switch (config.ramInitPattern) {
                         
         case RamInitPattern::ALL_ZEROES:

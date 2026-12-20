@@ -12,6 +12,7 @@
 #include "MemoryTypes.h"
 #include "utl/support/Bits.h"
 #include "MemoryDebugger.h"
+#include "PageTracker.h"
 #include "RomFileTypes.h"
 #include "MoiraTypes.h"
 #include "utl/storage.h"
@@ -102,22 +103,22 @@ assert((x) >= 0xE80000 && (x) <= 0xE8FFFF);
 #define WRITE_CHIP_16(x,y)  W16BE(chip + ((x) & chipMask), (y))
 #define WRITE_CHIP_32(x,y)  W32BE(chip + ((x) & chipMask), (y))
 
-// Writes a value into Fast RAM in big endian format
-#define WRITE_FAST_8(x,y)   W8BE (fast + ((x) - FAST_RAM_STRT), (y))
-#define WRITE_FAST_16(x,y)  W16BE(fast + ((x) - FAST_RAM_STRT), (y))
-#define WRITE_FAST_32(x,y)  W32BE(fast + ((x) - FAST_RAM_STRT), (y))
+// Writes a value into Fast RAM in big endian format and records the access
+#define WRITE_FAST_8(x,y)   { W8BE (fast + ((x) - FAST_RAM_STRT), (y)); fastPages.mark<1>((x) - FAST_RAM_STRT); }
+#define WRITE_FAST_16(x,y)  { W16BE(fast + ((x) - FAST_RAM_STRT), (y)); fastPages.mark<2>((x) - FAST_RAM_STRT); }
+#define WRITE_FAST_32(x,y)  { W32BE(fast + ((x) - FAST_RAM_STRT), (y)); fastPages.mark<4>((x) - FAST_RAM_STRT); }
 
 // Writes a value into Slow RAM in big endian format
 #define WRITE_SLOW_8(x,y)   W8BE (slow + ((x) - SLOW_RAM_STRT), (y))
 #define WRITE_SLOW_16(x,y)  W16BE(slow + ((x) - SLOW_RAM_STRT), (y))
 
-// Writes a value into Motherboard RAM in big endian format
-#define WRITE_MOBO_8(x,y)   W8BE (mobo + ((x) - MOBO_RAM_STRT), (y))
-#define WRITE_MOBO_16(x,y)  W16BE(mobo + ((x) - MOBO_RAM_STRT), (y))
-#define WRITE_MOBO_32(x,y)  W32BE(mobo + ((x) - MOBO_RAM_STRT), (y))
-#define WRITE_Z3_8(x,y)     W8BE (z3 + ((x) - Z3_RAM_STRT), (y))
-#define WRITE_Z3_16(x,y)    W16BE(z3 + ((x) - Z3_RAM_STRT), (y))
-#define WRITE_Z3_32(x,y)    W32BE(z3 + ((x) - Z3_RAM_STRT), (y))
+// Writes a value into Motherboard or Zorro III RAM in big endian format and records the access
+#define WRITE_MOBO_8(x,y)   { W8BE (mobo + ((x) - MOBO_RAM_STRT), (y)); moboPages.mark<1>((x) - MOBO_RAM_STRT); }
+#define WRITE_MOBO_16(x,y)  { W16BE(mobo + ((x) - MOBO_RAM_STRT), (y)); moboPages.mark<2>((x) - MOBO_RAM_STRT); }
+#define WRITE_MOBO_32(x,y)  { W32BE(mobo + ((x) - MOBO_RAM_STRT), (y)); moboPages.mark<4>((x) - MOBO_RAM_STRT); }
+#define WRITE_Z3_8(x,y)     { W8BE (z3 + ((x) - Z3_RAM_STRT), (y)); z3Pages.mark<1>((x) - Z3_RAM_STRT); }
+#define WRITE_Z3_16(x,y)    { W16BE(z3 + ((x) - Z3_RAM_STRT), (y)); z3Pages.mark<2>((x) - Z3_RAM_STRT); }
+#define WRITE_Z3_32(x,y)    { W32BE(z3 + ((x) - Z3_RAM_STRT), (y)); z3Pages.mark<4>((x) - Z3_RAM_STRT); }
 
 /* Writes a value into Boot ROM, Kickstart ROM, Kickstart WOM or Extended ROM
  * in big endian format. Each write invalidates the cached Rom traits.
@@ -244,6 +245,11 @@ public:
     Buffer<u8> moboAllocator = Buffer(&mobo);
     Buffer<u8> z3Allocator = Buffer(&z3);
 
+    // Modified pages of the potentially large memories (speeds up cloning)
+    PageTracker fastPages;
+    PageTracker moboPages;
+    PageTracker z3Pages;
+
     u32 romMask = 0;
     u32 womMask = 0;
     u32 extMask = 0;
@@ -291,9 +297,9 @@ public:
         CLONE(extAllocator)
         CLONE(chipAllocator)
         CLONE(slowAllocator)
-        CLONE(fastAllocator)
-        CLONE(moboAllocator)
-        CLONE(z3Allocator)
+        clone(fastAllocator, fastPages, other.fastAllocator, other.fastPages);
+        clone(moboAllocator, moboPages, other.moboAllocator, other.moboPages);
+        clone(z3Allocator, z3Pages, other.z3Allocator, other.z3Pages);
 
         CLONE(womIsLocked)
         CLONE_ARRAY(cpuMemSrc)
@@ -440,6 +446,13 @@ private:
     
     void alloc(Buffer<u8> &buf, isize bytes, bool update);
     void alloc(Buffer<u8> &buf, isize bytes, u32 &mask, bool update);
+    void alloc(Buffer<u8> &buf, PageTracker &pages, isize bytes, bool update);
+
+    // Clones a memory by copying the modified pages only
+    static void clone(Buffer<u8> &buf, PageTracker &pages, const Buffer<u8> &other, const PageTracker &otherPages);
+
+    // Forces the next clone operation to copy everything
+    void markPages();
 
 
     //
