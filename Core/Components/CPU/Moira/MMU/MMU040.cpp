@@ -103,7 +103,7 @@ MMU040::testTT(u32 ttx, u32 addr, bool super, bool write)
 }
 
 std::optional<u32>
-MMU040::translate(u32 addr, u8 fc, bool write, bool *ci)
+MMU040::translateSlow(u32 addr, u8 fc, bool write, bool *ci)
 {
     if (ci) *ci = false;
 
@@ -145,6 +145,9 @@ MMU040::translate(u32 addr, u8 fc, bool write, bool *ci)
     }
 
     auto &e = atc(fc)[*line];
+
+    // Find the entry without a search next time
+    hint(addr, fc) = u8(*line);
 
     // Invalid descriptors cause a bus error
     if (!(e.status & MMUSR040_RESIDENT)) return std::nullopt;

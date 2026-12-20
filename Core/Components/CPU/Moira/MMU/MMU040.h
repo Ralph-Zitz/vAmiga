@@ -70,6 +70,13 @@ class MMU040 {
     // instead of the bus, and the U and M bits are not written back.
     mutable bool peeking = false;
 
+    // Remembers which ATC line has served a page most recently (by the lower bits
+    // of the page number), separately for instructions and data. These are only
+    // hints that save the search. They are verified before they are used, so they
+    // can be outdated and don't belong to the state of the MMU.
+    static constexpr u32 HINTS = 256;
+    u8 hints[2][HINTS] = { };
+
 public:
 
     /// User root pointer
@@ -157,7 +164,16 @@ public:
 
     /// Translates a logical address to a physical address. If 'ci' is provided,
     /// it is set if the access must bypass the on-chip caches.
-    std::optional<u32> translate(u32 addr, u8 fc, bool write, bool *ci = nullptr);
+    std::optional<u32> translate(u32 addr, u8 fc, bool write, bool *ci = nullptr)
+    {
+        // Most accesses are served by an entry that is already in the ATC
+        if (auto *e = atcHit(addr, fc, write)) {
+
+            if (ci) *ci = e->status & 0x40;
+            return e->physical | (addr & pageMask());
+        }
+        return translateSlow(addr, fc, write, ci);
+    }
 
     /// Translates an address like translate(), but without side effects: The ATC
     /// is not changed, the U and M bits are not set, and the descriptors are read
@@ -189,8 +205,41 @@ public:
 
 private:
 
+    // Translates an address that is not covered by atcHit()
+    std::optional<u32> translateSlow(u32 addr, u8 fc, bool write, bool *ci);
+
     // Returns the ATC that serves an access
     Atc040Entry *atc(u8 fc) { return (fc & 3) == 2 ? iatc : datc; }
+
+    // Returns the hint for the ATC line that serves an access
+    u8 &hint(u32 addr, u8 fc) { return hints[(fc & 3) == 2][(addr >> 12) % HINTS]; }
+
+    // Returns the ATC entry of an access if it is found without a search and if
+    // the access has no effect other than marking the entry as recently used
+    Atc040Entry *atcHit(u32 addr, u8 fc, bool write)
+    {
+        bool data = (fc & 3) != 2;
+
+        // CPU space accesses and transparent translation take precedence
+        if (fc == 7 || ((data ? dtt0 | dtt1 : itt0 | itt1) & 0x8000)) return nullptr;
+
+        auto *cache = data ? datc : iatc;
+        int line = hint(addr, fc);
+        auto &e = cache[line];
+
+        bool super = fc & 4;
+        if (!e.valid || e.logical != (addr & ~pageMask()) || e.super != super) return nullptr;
+
+        // Everything that faults or needs a table walk is left to translateSlow()
+        u32 mask = MMUSR040_RESIDENT, bits = MMUSR040_RESIDENT;
+        if (write) { mask |= MMUSR040_WRITE_PROTECTED | MMUSR040_MODIFIED; bits |= MMUSR040_MODIFIED; }
+        if (!super) mask |= MMUSR040_SUPERVISOR_ONLY;
+        if ((e.status & mask) != bits) return nullptr;
+
+        // Never are all history bits set, so nothing changes if this one is
+        if (!e.history) atcTouch(cache, line);
+        return &e;
+    }
 
     // Returns the first unused line, if any
     static std::optional<int> atcFindFree(Atc040Entry *atc);
